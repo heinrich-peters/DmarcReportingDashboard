@@ -27,7 +27,9 @@ JavaScript is unnecessary for the read-only UI and is not loaded.
 Apache can serve a dedicated hostname or mount the dashboard at `/dmarc/`
 inside an existing HTTPS virtual host. The latter uses a path-scoped Include
 without changing the host's document root, certificates or unrelated URLs.
-Relative application links and stylesheet URLs support either mode.
+Relative application links, stylesheet URLs and the bundled shield/mail/chart
+favicon support either mode. The favicon is served locally behind the same
+authentication, with multiple resolutions from 16 to 256 pixels in one ICO.
 
 ## Ingestion pipeline
 

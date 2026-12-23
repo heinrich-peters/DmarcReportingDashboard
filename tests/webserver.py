@@ -216,7 +216,8 @@ class WebServer:
             time.sleep(0.05)
         raise RuntimeError("Web validation did not become ready")
 
-    def request(self, path, auth=False, tls=True, password=None, method="GET"):
+    def request(self, path, auth=False, tls=True, password=None, method="GET",
+                binary=False):
         headers = {}
         if auth:
             token = base64.b64encode(
@@ -235,9 +236,10 @@ class WebServer:
         try:
             client.request(method, path, headers=headers)
             response = client.getresponse()
+            body = response.read()
             return (
                 response.status, dict(response.getheaders()),
-                response.read().decode(),
+                body if binary else body.decode(),
             )
         finally:
             client.close()

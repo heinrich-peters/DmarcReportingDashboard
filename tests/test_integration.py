@@ -309,7 +309,10 @@ class DatabaseTests(unittest.TestCase):
                 status, headers, body = server.request("/", tls=False)
                 self.assertEqual(status, 301)
                 self.assertTrue(headers["Location"].startswith("https://"))
-                for path in ("/", "/style.css", "/assets/bootstrap.min.css"):
+                for path in (
+                    "/", "/style.css", "/assets/bootstrap.min.css",
+                    "/favicon.ico",
+                ):
                     status, headers, _ = server.request(path)
                     self.assertEqual(status, 401)
                     self.assertIn("Basic", headers["WWW-Authenticate"])
@@ -322,6 +325,9 @@ class DatabaseTests(unittest.TestCase):
                 self.assertNotIn("<?php", body)
                 self.assertIn("default-src 'none'",
                               headers["Content-Security-Policy"])
+                self.assertIn("img-src 'self'",
+                              headers["Content-Security-Policy"])
+                self.assertIn('rel="icon" href="favicon.ico"', body)
                 self.assertIn("no-store", headers["Cache-Control"])
                 self.assertIn("max-age=", headers["Strict-Transport-Security"])
                 status, headers, body = server.request(
@@ -329,6 +335,12 @@ class DatabaseTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 self.assertTrue(headers["Content-Type"].startswith("text/css"))
+                status, headers, body = server.request(
+                    "/favicon.ico", auth=True, binary=True
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(headers["Content-Type"].startswith("image/"))
+                self.assertTrue(body.startswith(b"\x00\x00\x01\x00"))
                 status, headers, body = server.request(
                     "/assets/bootstrap.min.css", auth=True
                 )
@@ -387,7 +399,7 @@ class DatabaseTests(unittest.TestCase):
                 self.assertNotIn("WWW-Authenticate", headers)
                 for path in (
                     "/dmarc/", "/dmarc/index.php", "/dmarc/style.css",
-                    "/dmarc/assets/bootstrap.min.css",
+                    "/dmarc/assets/bootstrap.min.css", "/dmarc/favicon.ico",
                 ):
                     status, headers, _ = server.request(path)
                     self.assertEqual(status, 401, path)
@@ -398,6 +410,7 @@ class DatabaseTests(unittest.TestCase):
                 status, _, body = server.request("/dmarc/", auth=True)
                 self.assertEqual(status, 200, body)
                 self.assertIn('href="assets/bootstrap.min.css"', body)
+                self.assertIn('rel="icon" href="favicon.ico"', body)
                 self.assertIn(f'href="?id={identifier}"', body)
                 for path in (
                     "/dmarc/style.css", "/dmarc/assets/bootstrap.min.css",
@@ -407,6 +420,12 @@ class DatabaseTests(unittest.TestCase):
                     self.assertTrue(
                         headers["Content-Type"].startswith("text/css")
                     )
+                status, headers, body = server.request(
+                    "/dmarc/favicon.ico", auth=True, binary=True
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(headers["Content-Type"].startswith("image/"))
+                self.assertTrue(body.startswith(b"\x00\x00\x01\x00"))
                 status, _, body = server.request(
                     f"/dmarc/?id={identifier}", auth=True
                 )

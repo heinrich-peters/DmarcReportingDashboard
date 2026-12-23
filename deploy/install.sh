@@ -83,7 +83,7 @@ fi
 
 files=(
     dmarc/__init__.py dmarc/ingest.py dmarc/reports.py dmarc/storage.py
-    public/index.php public/style.css app/database.php
+    public/index.php public/style.css public/favicon.ico app/database.php
     config/importer.toml.example config/dashboard.ini.example
     deploy/apache.conf deploy/apache-existing.conf deploy/php-fpm.conf
     deploy/dmarc-import.service deploy/dmarc-import.timer
@@ -188,7 +188,7 @@ template() {
 for file in __init__.py ingest.py reports.py storage.py; do
     copy_file "dmarc/$file" "/opt/dmarc/dmarc/$file"
 done
-for file in index.php style.css; do
+for file in index.php style.css favicon.ico; do
     copy_file "public/$file" "/opt/dmarc/www/$file"
 done
 copy_file app/database.php /opt/dmarc/app/database.php

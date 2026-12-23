@@ -42,6 +42,10 @@ class DeploymentTests(unittest.TestCase):
             )
             self.assertIn("install complete", first.stdout)
             self.assertFalse((source / ".git").exists())
+            favicon = destination / "opt/dmarc/www/favicon.ico"
+            self.assertEqual(favicon.read_bytes(),
+                             (ROOT / "public/favicon.ico").read_bytes())
+            favicon.write_bytes(b"OLD ICON")
             config = destination / "etc/dmarc/importer.toml"
             config.write_text("# existing private configuration\n")
             config.chmod(0o600)
@@ -72,6 +76,8 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(custom.read_text(), "preserve")
             self.assertEqual(public.read_bytes(),
                              (ROOT / "public/index.php").read_bytes())
+            self.assertEqual(favicon.read_bytes(),
+                             (ROOT / "public/favicon.ico").read_bytes())
             self.assertTrue(
                 (destination / "opt/dmarc/app/database.php").is_file()
             )
