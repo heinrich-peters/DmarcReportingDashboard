@@ -18,11 +18,14 @@ capacity and failures, and protect/test backups.
 - Local MariaDB uses a Unix socket; TCP MariaDB requires CA validation and
   hostname verification in both Python and PHP. Use server-side `REQUIRE SSL`
   accounts and a firewall restricted to application hosts as defense in depth.
-- Python uses a small PyMySQL connection subclass to reject a server lacking
-  TLS capability **before authentication**. This overrides PyMySQL's fallback
-  behavior in Debian 13's package and is covered by a focused test; retest it
-  when upgrading that dependency. PHP requests verified TLS and checks the
-  resulting session cipher.
+- Python uses Debian's `python3-mysqldb` and native MariaDB client library.
+  Debian's driver exposes TLS enforcement through native client option files:
+  the importer creates a mode-0600 temporary file containing only
+  `ssl-enforce=1`, `ssl-verify-server-cert=1` and a TLS 1.2/1.3 restriction.
+  It passes the configured CA separately, and removes the file immediately
+  after connecting, including on failure. No credentials enter that file.
+  TLS-disabled servers and untrusted/mismatched certificates are rejected.
+  PHP independently requests verified TLS and checks the session cipher.
 - Use distinct least-privilege database accounts. The web account is SELECT
   only; importer permissions cannot modify/delete stored reports.
 - Keep secrets outside the document root in root-owned, group-readable files

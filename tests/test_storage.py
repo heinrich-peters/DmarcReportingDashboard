@@ -1,10 +1,11 @@
-import ssl
+import stat
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-import pymysql
+import MySQLdb
 
-from dmarc.storage import Store, TLSConnection, validate_database_config
+from dmarc.storage import Store, validate_database_config
 
 
 class DatabaseConfigTests(unittest.TestCase):
@@ -35,45 +36,57 @@ class DatabaseConfigTests(unittest.TestCase):
             {"host": "db.example.net", "ssl_ca": "/ca.pem", "port": True},
         ):
             with self.subTest(transport=transport), patch(
-                "dmarc.storage.TLSConnection"
+                "dmarc.storage.MySQLdb.connect"
             ) as connection:
                 with self.assertRaises(ValueError):
                     Store(dict(self.credentials, **transport))
                 connection.assert_not_called()
 
     def test_tcp_uses_certificate_and_hostname_verification(self):
-        context = ssl.create_default_context()
+        captured = {}
+
+        def connect(**options):
+            defaults = Path(options["read_default_file"])
+            captured["path"] = defaults
+            captured["text"] = defaults.read_text()
+            captured["mode"] = stat.S_IMODE(defaults.stat().st_mode)
+
         with patch(
-            "dmarc.storage.ssl.create_default_context", return_value=context
-        ) as create_context, patch(
-            "dmarc.storage.TLSConnection"
-        ) as connection:
+            "dmarc.storage.MySQLdb.connect", side_effect=connect
+        ) as call:
             Store(dict(
                 self.credentials, host="db.example.net", port=3307,
                 ssl_ca="/etc/dmarc/certs/database-ca.pem",
             ))
-        create_context.assert_called_once_with(
-            cafile="/etc/dmarc/certs/database-ca.pem"
+        self.assertEqual(captured["mode"], 0o600)
+        self.assertFalse(captured["path"].exists())
+        self.assertIn("ssl-enforce=1", captured["text"])
+        self.assertIn("ssl-verify-server-cert=1", captured["text"])
+        self.assertIn("tls-version=TLSv1.2,TLSv1.3", captured["text"])
+        self.assertNotIn(self.credentials["password"], captured["text"])
+        options = call.call_args.kwargs
+        self.assertEqual(options["ssl"], {
+            "ca": "/etc/dmarc/certs/database-ca.pem",
+        })
+        self.assertEqual(options["read_default_group"], "client")
+        self.assertEqual(
+            (options["host"], options["port"]), ("db.example.net", 3307)
         )
-        self.assertTrue(context.check_hostname)
-        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        options = connection.call_args.kwargs
-        self.assertEqual(options["host"], "db.example.net")
-        self.assertEqual(options["port"], 3307)
-        self.assertIsNone(options["unix_socket"])
-        self.assertIs(options["ssl"], context)
+        self.assertNotIn("unix_socket", options)
 
-    def test_non_tls_server_rejected_before_authentication(self):
-        client = TLSConnection(
-            defer_connect=True, ssl=ssl.create_default_context()
-        )
-        client.server_capabilities = 0
-        with patch.object(
-            pymysql.connections.Connection, "_request_authentication"
-        ) as authenticate:
-            with self.assertRaises(pymysql.OperationalError):
-                client._request_authentication()
-        authenticate.assert_not_called()
+    def test_tls_option_file_removed_when_connection_fails(self):
+        paths = []
+
+        def connect(**options):
+            paths.append(Path(options["read_default_file"]))
+            raise MySQLdb.OperationalError(2026, "TLS unavailable")
+
+        with patch("dmarc.storage.MySQLdb.connect", side_effect=connect):
+            with self.assertRaises(MySQLdb.OperationalError):
+                Store(dict(
+                    self.credentials, host="db.example.net", ssl_ca="/ca.pem"
+                ))
+        self.assertFalse(paths[0].exists())
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ root, download, or execution of remote scripts is performed.
 The installer installs these Debian packages:
 
 ```text
-python3 python3-defusedxml python3-pymysql apache2 apache2-utils
+python3 python3-defusedxml python3-mysqldb apache2 apache2-utils
 php8.4-fpm php8.4-mysql libjs-bootstrap5 ca-certificates mariadb-client
 ```
 
@@ -41,6 +41,11 @@ units, documentation and configuration templates to their standard paths.
 Python source is installed under `/opt/dmarc/dmarc`, the export's `public/`
 files under `/opt/dmarc/www`, and private PHP helpers under `/opt/dmarc/app`.
 Only `www/` is web-accessible; credentials stay under `/etc/dmarc`.
+
+The Python database driver is `MySQLdb` from Debian's `python3-mysqldb`.
+No additional Python database driver is required; the PHP dashboard continues
+to use PDO MySQL.
+
 It deliberately does **not** create a database, invent passwords, issue
 certificates or enable the application site/import timer on the first install.
 Debian package installation may start its default Apache/FPM services; review
@@ -306,6 +311,10 @@ DMARC_TEST_SOCKET=/path/to/disposable/mysql.sock python3 -m unittest tests.test_
 
 They create/delete uniquely named databases/users. For TCP/TLS tests also set
 `DMARC_TEST_DB_HOST`, `DMARC_TEST_DB_PORT` and `DMARC_TEST_DB_CA`. For isolated
+TLS-disabled-server rejection testing, additionally set
+`DMARC_TEST_DB_PLAIN_PORT` to a disposable server's non-TLS port. Set
+`DMARC_TEST_DB_WRONG_HOST` to a resolvable hostname absent from the test server
+certificate to check hostname rejection. For isolated
 real web-stack tests set `DMARC_TEST_APACHE`, `DMARC_TEST_FPM` and
 `DMARC_TEST_APACHE_MODULES` to the Apache/FPM binaries and Apache module folder.
 These tests use temporary paths, loopback ports and unprivileged workers.

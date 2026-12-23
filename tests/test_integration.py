@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import pymysql
+import MySQLdb
 
 from dmarc.reports import ReportError, parse_report
 from dmarc.storage import Store
@@ -24,7 +24,7 @@ SOCKET = os.environ.get("DMARC_TEST_SOCKET")
 class DatabaseTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.admin = pymysql.connect(
+        cls.admin = MySQLdb.connect(
             unix_socket=SOCKET, user="root", autocommit=True,
             charset="utf8mb4",
         )
@@ -102,17 +102,27 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.store.initialize("b" * 64), 0)
 
     def test_grants_prevent_view_writes_and_import_deletes(self):
-        viewer = pymysql.connect(
+        viewer = MySQLdb.connect(
             unix_socket=SOCKET, user=self.view_user, password=self.password,
             database=self.name, autocommit=True,
         )
         self.addCleanup(viewer.close)
         with viewer.cursor() as cursor:
             cursor.execute("SELECT COUNT(*) FROM reports")
-            with self.assertRaises(pymysql.err.OperationalError):
+            with self.assertRaises(MySQLdb.OperationalError):
                 cursor.execute("DELETE FROM reports")
-        with self.assertRaises(pymysql.err.OperationalError):
+        with self.assertRaises(MySQLdb.OperationalError):
             self.store.execute("DELETE FROM reports")
+
+    def test_native_database_error_rolls_back_whole_message(self):
+        with self.assertRaises(MySQLdb.IntegrityError):
+            self.store.ingest(
+                "c" * 64, 1, [parse_report(report_xml("rollback"))], False
+            )
+        self.assertEqual(
+            self.store.execute("SELECT COUNT(*) FROM reports"), ((0,),)
+        )
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM records"), 0)
 
     def php(self, parameters=None, user="tester", https="on",
             config=None, method="GET", database_config=None):
@@ -214,6 +224,9 @@ class DatabaseTests(unittest.TestCase):
             self.assertTrue(remote.execute(
                 "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
             )[0][1])
+            self.assertIn(remote.execute(
+                "SHOW SESSION STATUS LIKE 'Ssl_version'"
+            )[0][1], ("TLSv1.2", "TLSv1.3"))
             remote.ingest(
                 self.key, 7, [parse_report(report_xml("tcp-tls"))], False
             )
@@ -225,7 +238,7 @@ class DatabaseTests(unittest.TestCase):
         untrusted = dict(
             config, ssl_ca="/etc/ssl/certs/ca-certificates.crt"
         )
-        with self.assertRaises(pymysql.MySQLError):
+        with self.assertRaises(MySQLdb.Error):
             Store(untrusted)
         result = self.php(database_config=dict(untrusted, user=self.view_user))
         self.assertIn("STATUS=503", result.stderr)
@@ -234,11 +247,18 @@ class DatabaseTests(unittest.TestCase):
             mismatch = dict(
                 config, host=os.environ["DMARC_TEST_DB_WRONG_HOST"]
             )
-            with self.assertRaises(pymysql.MySQLError):
+            with self.assertRaises(MySQLdb.Error):
                 Store(mismatch)
             self.assertIn("STATUS=503", self.php(
                 database_config=dict(mismatch, user=self.view_user)
             ).stderr)
+        if os.environ.get("DMARC_TEST_DB_PLAIN_PORT"):
+            plaintext = dict(
+                config, port=int(os.environ["DMARC_TEST_DB_PLAIN_PORT"])
+            )
+            with self.assertRaises(MySQLdb.OperationalError) as rejected:
+                Store(plaintext)
+            self.assertEqual(rejected.exception.args[0], 2026)
         if all(os.environ.get(key) for key in (
             "DMARC_TEST_APACHE", "DMARC_TEST_FPM", "DMARC_TEST_APACHE_MODULES"
         )):

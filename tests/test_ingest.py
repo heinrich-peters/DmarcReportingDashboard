@@ -3,14 +3,30 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import MySQLdb
+
 from dmarc.ingest import (
-    fetch_mail, load_config, process, quote_mailbox, run,
+    fetch_mail, load_config, main, process, quote_mailbox, run,
 )
 from dmarc.reports import MAX_MAIL, ReportError
 from tests.test_reports import mail_with, report_xml
 
 
 class IngestTests(unittest.TestCase):
+    def test_native_database_errors_hide_sensitive_details(self):
+        with (
+            patch("sys.argv", ["ingest"]),
+            patch("dmarc.ingest.load_config", return_value={}),
+            patch("dmarc.ingest.logging.basicConfig"),
+            patch(
+                "dmarc.ingest.run",
+                side_effect=MySQLdb.OperationalError(2003, "private-details"),
+            ),
+            self.assertLogs("dmarc", level="ERROR") as logged,
+        ):
+            self.assertEqual(main(), 1)
+        self.assertNotIn("private-details", "\n".join(logged.output))
+
     def test_oversize_mail_not_fetched(self):
         client = Mock()
         client.uid.return_value = (

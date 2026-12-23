@@ -12,7 +12,7 @@ import stat
 import tomllib
 from contextlib import closing
 
-import pymysql
+import MySQLdb
 
 from dmarc.reports import MAX_MAIL, ReportError, attachment_reports
 from dmarc.storage import Store, validate_database_config
@@ -195,7 +195,7 @@ def main():
     try:
         return run(load_config(arguments.config), arguments.retry_failed)
     except (OSError, ValueError, KeyError, RuntimeError,
-            imaplib.IMAP4.error, pymysql.MySQLError) as exc:
+            imaplib.IMAP4.error, MySQLdb.Error) as exc:
         LOG.error(
             "Import failed (%s); check config, connectivity and service logs",
             type(exc).__name__,

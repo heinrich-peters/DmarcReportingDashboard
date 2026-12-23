@@ -18,7 +18,7 @@ Neither exposes an administration API. Database setup, account management and
 data deletion are separate administrator responsibilities.
 
 Runtime packages come only from Debian 13's default repository. Python uses
-`python3-defusedxml` and `python3-pymysql`; PHP uses PDO MySQL. The dashboard uses
+`python3-defusedxml` and `python3-mysqldb`; PHP uses PDO MySQL. The dashboard uses
 Bootstrap 5 from `libjs-bootstrap5`, served by an authenticated Apache Alias to
 `/usr/share/bootstrap-html/css/bootstrap.min.css`. No framework is downloaded
 at runtime, copied into the repository, or loaded from a CDN. Bootstrap

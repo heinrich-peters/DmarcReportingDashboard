@@ -1,10 +1,9 @@
 """MariaDB persistence over a local socket or certificate-verified TLS."""
 
 import re
-import ssl
+import tempfile
 
-import pymysql
-from pymysql.constants import CLIENT
+import MySQLdb
 
 from dmarc.reports import Report, ReportError
 
@@ -36,31 +35,37 @@ def validate_database_config(config):
             raise ValueError("TCP database access requires an absolute ssl_ca")
 
 
-class TLSConnection(pymysql.connections.Connection):
-    def _request_authentication(self):
-        # PyMySQL 1.1 otherwise falls back to plaintext on non-TLS servers.
-        if self.ssl and not self.server_capabilities & CLIENT.SSL:
-            raise pymysql.OperationalError(2026, "Database TLS is required")
-        super()._request_authentication()
-
-
 class Store:
     def __init__(self, config):
         validate_database_config(config)
-        context = None
-        if config.get("host"):
-            context = ssl.create_default_context(cafile=config["ssl_ca"])
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.connection = TLSConnection(
-            unix_socket=config.get("socket") or None,
-            host=config.get("host", "localhost"),
-            port=config.get("port", 3306), ssl=context,
+        options = dict(
             user=config["user"],
             password=config["password"], database=config["name"],
             charset="utf8mb4", autocommit=False, connect_timeout=10,
-            read_timeout=30, write_timeout=30,
+            read_timeout=30, write_timeout=30, local_infile=False,
             init_command="SET time_zone='+00:00'",
         )
+        if config.get("socket"):
+            self.connection = MySQLdb.connect(
+                unix_socket=config["socket"], **options
+            )
+        else:
+            # Debian's MySQLdb 1.4 exposes these TLS settings via option files.
+            # This private, short-lived file contains no credentials.
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="ascii", prefix="dmarc-db-", suffix=".cnf"
+            ) as defaults:
+                defaults.write(
+                    "[client]\nssl-enforce=1\nssl-verify-server-cert=1\n"
+                    "tls-version=TLSv1.2,TLSv1.3\n"
+                )
+                defaults.flush()
+                self.connection = MySQLdb.connect(
+                    host=config["host"], port=config.get("port", 3306),
+                    ssl={"ca": config["ssl_ca"]},
+                    read_default_file=defaults.name,
+                    read_default_group="client", **options
+                )
 
     def execute(self, query, parameters=()):
         with self.connection.cursor() as cursor:
@@ -147,7 +152,7 @@ class Store:
                 bool(reports) and archive,
             )
             self.connection.commit()
-        except (ReportError, pymysql.MySQLError):
+        except (ReportError, MySQLdb.Error):
             self.connection.rollback()
             raise
 

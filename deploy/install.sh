@@ -104,13 +104,13 @@ if [[ -z $destdir ]]; then
     if [[ $skip_packages == false ]]; then
         apt-get update
         apt-get install -y --no-install-recommends \
-            python3 python3-defusedxml python3-pymysql apache2 apache2-utils \
+            python3 python3-defusedxml python3-mysqldb apache2 apache2-utils \
             php8.4-fpm php8.4-mysql libjs-bootstrap5 ca-certificates mariadb-client
     fi
     for tool in python3 php php-fpm8.4 apache2ctl systemctl; do
         command -v "$tool" >/dev/null || die "Missing dependency: $tool"
     done
-    python3 -c 'import defusedxml, pymysql'
+    python3 -c 'import defusedxml, MySQLdb'
     php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);'
     [[ -r /usr/share/bootstrap-html/css/bootstrap.min.css ]] || die "Install libjs-bootstrap5"
     for user in dmarc dmarc-web; do

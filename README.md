@@ -16,6 +16,9 @@ dashboard styled with Debian's locally installed Bootstrap 5 package.
   restricted database grants and bounded input processing.
 - Debian packages only: no pip, Composer, JavaScript CDN or external analytics.
 
+The importer uses Debian's `python3-mysqldb` (`MySQLdb`); no second Python
+database driver is needed. PHP uses its own PDO MySQL driver.
+
 ## Documentation
 
 | Guide | Contents |

@@ -93,6 +93,11 @@ No automatic sending-policy changes are performed.
 2. Extract a new **trusted** ZIP as an unprivileged user and review changes.
 3. Read its release/schema instructions. No automatic database migrations are
    attempted. This enhancement requires no schema migration.
+   The importer now uses Debian's `python3-mysqldb`; the installer checks that
+   `MySQLdb` is importable. Database settings, credentials and stored data do
+   not change. If using `--skip-packages`, ensure this package is installed.
+   The old PyMySQL driver is no longer used, but the updater deliberately
+   does not uninstall it because other applications may need it.
 4. Deploy and activate:
 
    ```sh
