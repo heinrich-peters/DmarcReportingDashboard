@@ -1,0 +1,23 @@
+# Install as /etc/dmarc/importer.toml, root:dmarc, mode 0640.
+[imap]
+host = "imap.example.net"
+port = 993
+user = "dmarc@example.net"
+password = "REPLACE_WITH_IMAP_PASSWORD"
+# ASCII IMAP wire name; use modified UTF-7 for non-ASCII folder names.
+folder = "INBOX.DMARC"
+# "leave" selects read-only and never changes flags or messages.
+# "archive" requires UID MOVE and an existing destination folder.
+processed_action = "leave"
+archive_folder = "INBOX.DMARC.Processed"
+
+[database]
+socket = "/run/mysqld/mysqld.sock"
+# For remote MariaDB, REMOVE socket above and enable these instead.
+# The certificate must match host; plaintext TCP is not supported.
+# host = "db.example.net"
+# port = 3306
+# ssl_ca = "/etc/dmarc/certs/database-ca.pem"
+name = "dmarc"
+user = "dmarc_import"
+password = "REPLACE_WITH_IMPORT_DATABASE_PASSWORD"

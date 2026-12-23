@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll the DMARC mailbox every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30
+Persistent=true
+Unit=dmarc-import.service
+
+[Install]
+WantedBy=timers.target

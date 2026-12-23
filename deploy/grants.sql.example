@@ -1,0 +1,17 @@
+-- Run as a database administrator, after schema.sql.
+-- Replace both placeholders with distinct randomly generated passwords.
+-- Use a protected SQL file, not command-line password arguments or shell history.
+-- Remote DB: use the application host IP instead of localhost in EVERY account
+-- reference, and add REQUIRE SSL to both CREATE USER statements. See docs.
+CREATE USER 'dmarc_import'@'localhost'
+    IDENTIFIED BY 'REPLACE_WITH_IMPORT_DATABASE_PASSWORD';
+GRANT SELECT, INSERT ON dmarc.reports TO 'dmarc_import'@'localhost';
+GRANT INSERT ON dmarc.records TO 'dmarc_import'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON dmarc.mailboxes TO 'dmarc_import'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON dmarc.messages TO 'dmarc_import'@'localhost';
+
+CREATE USER 'dmarc_view'@'localhost'
+    IDENTIFIED BY 'REPLACE_WITH_VIEW_DATABASE_PASSWORD';
+GRANT SELECT ON dmarc.reports TO 'dmarc_view'@'localhost';
+GRANT SELECT ON dmarc.records TO 'dmarc_view'@'localhost';
+GRANT SELECT ON dmarc.messages TO 'dmarc_view'@'localhost';

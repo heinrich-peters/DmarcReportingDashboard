@@ -1,0 +1,10 @@
+body { color: #23334d; }
+.dashboard-header { background: #142841; border-bottom: .25rem solid #4587ee; }
+.header-eyebrow { color: #9dc4ff; letter-spacing: .12em; }
+.header-subtitle { color: #c4cfdf; }
+.summary h2 { font-size: .9rem; color: var(--bs-secondary-color); }
+.summary strong { font-size: clamp(1.7rem, 3vw, 2.4rem); }
+.table th { font-size: .8rem; color: var(--bs-secondary-color); white-space: nowrap; }
+.table td { font-size: .9rem; overflow-wrap: anywhere; }
+.table caption { font-size: .8rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40rem; overflow: auto; }

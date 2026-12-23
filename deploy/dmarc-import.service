@@ -1,0 +1,32 @@
+[Unit]
+Description=Import DMARC aggregate reports over IMAPS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dmarc
+Group=dmarc
+WorkingDirectory=/opt/dmarc
+ExecStart=/usr/bin/python3 -B -m dmarc.ingest --config /etc/dmarc/importer.toml
+Environment=PYTHONNOUSERSITE=1
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=16
+TimeoutStartSec=10min

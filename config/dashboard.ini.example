@@ -1,0 +1,9 @@
+; Install as /etc/dmarc/dashboard.ini, root:dmarc-web, mode 0640.
+socket = "/run/mysqld/mysqld.sock"
+; For remote MariaDB, REMOVE socket above and enable these instead.
+; host = "db.example.net"
+; port = 3306
+; ssl_ca = "/etc/dmarc/certs/database-ca.pem"
+name = "dmarc"
+user = "dmarc_view"
+password = "REPLACE_WITH_VIEW_DATABASE_PASSWORD"
