@@ -74,6 +74,7 @@ function number(mixed $value): string
 
 date_default_timezone_set('UTC');
 $detailId = parameter('id') !== '' ? positiveInt('id', 1, 2147483647) : null;
+$groupId = parameter('group') !== '' ? positiveInt('group', 1, 2147483647) : null;
 $page = positiveInt('page', 1, 1000000);
 $offset = ($page - 1) * 100;
 $start = dateParameter('start', gmdate('Y-m-d', time() - 29 * 86400));
@@ -88,6 +89,7 @@ if ($domain !== '' && !preg_match(
 )) {
     stop(400, 'Enter an ASCII or punycode policy domain.');
 }
+$filters = ['start' => $start->format('Y-m-d'), 'end' => $end->format('Y-m-d'), 'domain' => $domain];
 
 try {
     $configPath = getenv('DMARC_DASHBOARD_CONFIG') ?: '/etc/dmarc/dashboard.ini';
@@ -115,45 +117,73 @@ try {
             $where .= ' AND r.domain=?';
             $bindings[] = $domain;
         }
-        $summary = query(
-            $db,
-            "SELECT COUNT(DISTINCT r.id) AS reports, COALESCE(SUM(c.message_count),0) AS total,
-                COALESCE(SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
-                    THEN c.message_count ELSE 0 END),0) AS passed,
-                COALESCE(SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                    THEN c.message_count ELSE 0 END),0) AS failed
-             FROM reports r JOIN records c ON c.report_id=r.id WHERE $where",
-            $bindings
-        )->fetch();
-        $senders = query(
-            $db,
-            "SELECT c.source_ip, SUM(c.message_count) AS total,
-                SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                    THEN c.message_count ELSE 0 END) AS failed
-             FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
-             GROUP BY c.source_ip ORDER BY total DESC, c.source_ip LIMIT 50",
-            $bindings
-        )->fetchAll();
-        $partners = query(
-            $db,
-            "SELECT r.organization, r.reporter_email, COUNT(DISTINCT r.id) AS reports,
-                SUM(c.message_count) AS total
-             FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
-             GROUP BY r.organization, r.reporter_email
-             ORDER BY total DESC, r.organization LIMIT 50",
-            $bindings
-        )->fetchAll();
-        $reports = query(
-            $db,
-            "SELECT r.id, r.organization, r.domain, r.begin_epoch, r.end_epoch,
-                r.published_policy FROM reports r WHERE $where
-             ORDER BY r.begin_epoch DESC, r.id DESC LIMIT 101 OFFSET " . $offset,
-            $bindings
-        )->fetchAll();
-        $health = query(
-            $db,
-            "SELECT SUM(status='failed') AS failed, MAX(processed_at) AS latest FROM messages"
-        )->fetch();
+        if ($groupId !== null) {
+            $group = query(
+                $db,
+                'SELECT domain, organization, reporter_email FROM reports WHERE id=?',
+                [$groupId]
+            )->fetch();
+            if (!$group) {
+                stop(404, 'Report group not found.');
+            }
+            $where .= ' AND r.domain=? AND r.organization=? AND r.reporter_email=?';
+            array_push($bindings, $group['domain'], $group['organization'], $group['reporter_email']);
+            $reports = query(
+                $db,
+                "SELECT r.id, r.report_identifier, r.begin_epoch, r.end_epoch,
+                    r.published_policy FROM reports r WHERE $where
+                 ORDER BY r.begin_epoch DESC, r.id DESC LIMIT 101 OFFSET " . $offset,
+                $bindings
+            )->fetchAll();
+        } else {
+            $summary = query(
+                $db,
+                "SELECT COUNT(DISTINCT r.id) AS reports, COALESCE(SUM(c.message_count),0) AS total,
+                    COALESCE(SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
+                        THEN c.message_count ELSE 0 END),0) AS passed,
+                    COALESCE(SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
+                        THEN c.message_count ELSE 0 END),0) AS failed
+                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where",
+                $bindings
+            )->fetch();
+            $senders = query(
+                $db,
+                "SELECT c.source_ip, SUM(c.message_count) AS total,
+                    SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
+                        THEN c.message_count ELSE 0 END) AS failed
+                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
+                 GROUP BY c.source_ip ORDER BY total DESC, c.source_ip LIMIT 50",
+                $bindings
+            )->fetchAll();
+            $partners = query(
+                $db,
+                "SELECT r.organization, r.reporter_email, COUNT(DISTINCT r.id) AS reports,
+                    SUM(c.message_count) AS total
+                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
+                 GROUP BY r.organization, r.reporter_email
+                 ORDER BY total DESC, r.organization LIMIT 50",
+                $bindings
+            )->fetchAll();
+            $groups = query(
+                $db,
+                "SELECT MIN(r.id) AS id, r.domain, r.organization, r.reporter_email,
+                    COUNT(DISTINCT r.id) AS reports, SUM(c.message_count) AS total,
+                    SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
+                        THEN c.message_count ELSE 0 END) AS passed,
+                    SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
+                        THEN c.message_count ELSE 0 END) AS failed,
+                    MIN(r.begin_epoch) AS begin_epoch, MAX(r.end_epoch) AS end_epoch
+                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
+                 GROUP BY r.domain, r.organization, r.reporter_email
+                 ORDER BY end_epoch DESC, r.domain, r.organization, r.reporter_email
+                 LIMIT 101 OFFSET " . $offset,
+                $bindings
+            )->fetchAll();
+            $health = query(
+                $db,
+                "SELECT SUM(status='failed') AS failed, MAX(processed_at) AS latest FROM messages"
+            )->fetch();
+        }
     }
 } catch (Throwable $exception) {
     // No credentials, report content, SQL parameters or stack traces to clients/logs.
@@ -204,7 +234,7 @@ function pagination(array $items, int $page): void
 DMARC passes when either aligned DKIM or aligned SPF passes; disposition is not the pass/fail result.
 All times are UTC.</p>
 <?php if ($detailId !== null): ?>
-    <a class="btn btn-outline-secondary btn-sm mb-3" href="./">Back to overview</a>
+    <a class="btn btn-outline-secondary btn-sm mb-3" href="?<?= escape(http_build_query($filters + ($groupId === null ? [] : ['group' => $groupId]))) ?>"><?= $groupId === null ? 'Back to overview' : 'Back to reports' ?></a>
     <h2 class="h4"><?= escape($report['domain']) ?>: <?= escape($report['report_identifier']) ?></h2>
     <dl class="card card-body border-0 shadow-sm my-3">
         <dt>Reporting partner</dt><dd><?= escape($report['organization']) ?> (<?= escape($report['reporter_email']) ?>)</dd>
@@ -228,6 +258,25 @@ All times are UTC.</p>
     <details class="card card-body border-0 shadow-sm my-4"><summary>Validated report XML (including raw authentication results and override reasons)</summary>
         <pre class="small mt-3 mb-0"><?= escape($report['xml_document']) ?></pre>
     </details>
+<?php elseif ($groupId !== null): ?>
+    <a class="btn btn-outline-secondary btn-sm mb-3" href="?<?= escape(http_build_query($filters)) ?>">Back to overview</a>
+    <h2 class="h4">Reports for <?= escape($group['domain']) ?></h2>
+    <p><?= escape($group['organization']) ?> (<?= escape($group['reporter_email']) ?>)</p>
+    <p class="small text-body-secondary">Reports overlapping <?= escape($start->format('Y-m-d')) ?> through <?= escape($end->format('Y-m-d')) ?>, counted in full. All times are UTC.</p>
+    <div class="table-responsive card border-0 shadow-sm px-3"><table id="group-reports" class="table table-hover align-middle">
+        <caption>Individual reports (100 per page)</caption>
+        <thead><tr><th>Report</th><th>Period start</th><th>Period end</th><th>Policy</th></tr></thead>
+        <tbody>
+        <?php foreach (array_slice($reports, 0, 100) as $item): ?>
+            <tr><td><a href="?<?= escape(http_build_query($filters + ['group' => $groupId, 'id' => $item['id']])) ?>"><?= escape($item['report_identifier']) ?></a></td>
+                <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['begin_epoch'])) ?></td>
+                <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['end_epoch'])) ?></td>
+                <td><span class="badge text-bg-light border"><?= escape($item['published_policy']) ?></span></td></tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table></div>
+    <?php pagination($reports, $page); ?>
+    <?php if (!$reports): ?><p class="text-body-secondary mt-3">No reports match these filters.</p><?php endif; ?>
 <?php else: ?>
     <section class="card border-0 shadow-sm mb-4" aria-labelledby="filter-heading">
         <div class="card-body">
@@ -250,22 +299,26 @@ All times are UTC.</p>
     <p class="small text-body-secondary">Last processed message: <?= escape($health['latest'] ?? 'No messages processed') ?>.
         Failed message receipts (all mailboxes): <?= escape(number($health['failed'])) ?>.
         Administrators should inspect importer logs and retry failures.</p>
-    <h2 class="h5 mt-4 mb-3">Reports</h2>
-    <div class="table-responsive card border-0 shadow-sm px-3"><table class="table table-hover align-middle">
-        <caption>100 reports per page</caption>
-        <thead><tr><th>Domain</th><th>Partner</th><th>Period start</th><th>Period end</th><th>Policy</th></tr></thead>
+    <h2 class="h5 mt-4 mb-3">Reports by domain and partner</h2>
+    <div class="table-responsive card border-0 shadow-sm px-3"><table id="report-groups" class="table table-hover align-middle">
+        <caption>100 domain/partner groups per page. Partners are identified by organization and contact email.</caption>
+        <thead><tr><th>Domain</th><th>Partner</th><th>Reports</th><th>Messages</th><th>DMARC pass</th><th>DMARC fail</th><th>Period start</th><th>Period end</th><th>Details</th></tr></thead>
         <tbody>
-        <?php foreach (array_slice($reports, 0, 100) as $item): ?>
-            <tr><td><a href="?id=<?= escape($item['id']) ?>"><?= escape($item['domain']) ?></a></td>
-                <td><?= escape($item['organization']) ?></td>
+        <?php foreach (array_slice($groups, 0, 100) as $item): ?>
+            <tr><td><?= escape($item['domain']) ?></td>
+                <td><?= escape($item['organization']) ?><span class="d-block small text-body-secondary"><?= escape($item['reporter_email']) ?></span></td>
+                <td><?= escape(number($item['reports'])) ?></td>
+                <td><?= escape(number($item['total'])) ?></td>
+                <td><?= escape(number($item['passed'])) ?></td>
+                <td><?= escape(number($item['failed'])) ?></td>
                 <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['begin_epoch'])) ?></td>
                 <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['end_epoch'])) ?></td>
-                <td><span class="badge text-bg-light border"><?= escape($item['published_policy']) ?></span></td></tr>
+                <td><a href="?<?= escape(http_build_query($filters + ['group' => $item['id']])) ?>">View reports</a></td></tr>
         <?php endforeach; ?>
         </tbody>
     </table></div>
-    <?php pagination($reports, $page); ?>
-    <?php if (!$reports): ?><p class="text-body-secondary mt-3">No reports match these filters.</p><?php endif; ?>
+    <?php pagination($groups, $page); ?>
+    <?php if (!$groups): ?><p class="text-body-secondary mt-3">No reports match these filters.</p><?php endif; ?>
     <div class="row g-4 mt-1">
     <section class="col-xl-5">
     <h2 class="h5 mb-3">Top 50 sending IPs</h2>

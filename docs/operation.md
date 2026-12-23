@@ -81,6 +81,13 @@ pending moves from the old mailbox.
 - `none` disposition does not imply pass; overrides may change disposition.
 - Filters use policy domain, not Header From subdomains, and UTC intervals.
 - Overlapping reports are counted whole, not prorated to the chosen dates.
+- The Reports list has one row per policy domain + reporting organization +
+  contact email for the selected dates. Counts are distinct reports; message,
+  DMARC pass and DMARC fail totals are weighted by record `count`.
+  The period columns show the earliest start and latest end, not a guarantee
+  of uninterrupted coverage. Use **View reports** to open the individual
+  reports, then a report identifier to see sender records and retained XML.
+  These links and back links preserve the selected date/domain filters.
 - Distinct report IDs can overlap statistically. Duplicate identity with
   changed content is rejected; it is not automatically replaced or merged.
 - All report contents are receiver claims; spoofed reporting is possible.

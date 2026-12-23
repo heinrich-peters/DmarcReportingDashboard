@@ -2,12 +2,15 @@
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import tempfile
 import unittest
+from html import unescape
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import MySQLdb
 
@@ -190,11 +193,171 @@ class DatabaseTests(unittest.TestCase):
         empty = self.php(dict(parameters, domain="other.example"))
         self.assertIn("<strong>0</strong>", empty.stdout)
 
+    def table(self, response, identifier):
+        self.assertIn("STATUS=200", response.stderr)
+        marker = f'<table id="{identifier}"'
+        self.assertIn(marker, response.stdout)
+        return response.stdout.split(marker, 1)[1].split("</table>", 1)[0]
+
+    def links(self, markup):
+        return [
+            parse_qs(urlsplit(unescape(href)).query, keep_blank_values=True)
+            for href in re.findall(r'href="([^"]+)"', markup)
+        ]
+
+    def test_report_groups_aggregate_domains_partners_and_filters(self):
+        extra_record = report_xml("extra", 3).split(
+            b"<record>", 1
+        )[1].split(b"</record>", 1)[0]
+        first = report_xml(
+            "&lt;script&gt;first&lt;/script&gt;"
+        ).replace(
+            b"</feedback>", b"<record>" + extra_record
+            + b"</record></feedback>"
+        )
+        failing = report_xml("failure", 8).replace(
+            b"<spf>pass</spf>", b"<spf>fail</spf>"
+        ).replace(
+            b"1797984000", b"1798070400"
+        ).replace(b"1798070399", b"1798156799")
+        other_org = report_xml("other-org", 7).replace(
+            b"Example Reporter", b"Another Reporter"
+        )
+        other_email = report_xml("other-email", 11).replace(
+            b"reports@example.net", b"other@example.net"
+        )
+        other_domain = report_xml("other-domain", 13).replace(
+            b"Example.ORG", b"other.example"
+        )
+        outside = report_xml("outside", 99).replace(
+            b"1797984000", b"1801440000"
+        ).replace(b"1798070399", b"1801526399")
+        self.store.ingest(self.key, 1, [
+            parse_report(xml) for xml in (
+                first, failing, other_org, other_email, other_domain, outside
+            )
+        ], False)
+        filters = {
+            "start": "2026-12-01", "end": "2026-12-31", "domain": "",
+        }
+        table = self.table(self.php(filters), "report-groups")
+        self.assertEqual(table.count("<tr>"), 5)
+        row = next(
+            row for row in table.split("<tr>")
+            if "<td>example.org</td>" in row
+            and "<td>Example Reporter<span" in row
+            and ">reports@example.net</span>" in row
+        )
+        self.assertRegex(
+            row, r"<td>2</td>\s*<td>23</td>\s*<td>15</td>\s*<td>8</td>"
+        )
+        self.assertIn("2026-12-23 00:00:00", row)
+        self.assertIn("2026-12-24 23:59:59", row)
+        selected = {
+            key: values[0] for key, values in self.links(row)[0].items()
+        }
+        self.assertEqual(
+            {key: selected[key] for key in filters}, filters
+        )
+        members = self.php(selected)
+        table = self.table(members, "group-reports")
+        self.assertEqual(table.count("<tr>"), 3)
+        self.assertNotIn("<script>", members.stdout)
+        self.assertIn("&lt;script&gt;first&lt;/script&gt;", table)
+        self.assertNotIn("other-org", table)
+        self.assertNotIn("other-email", table)
+        self.assertNotIn("other-domain", table)
+        self.assertNotIn("outside", table)
+        self.assertIn(
+            {key: [value] for key, value in filters.items()},
+            self.links(members.stdout),
+        )
+        detail_parameters = {
+            key: values[0] for key, values in self.links(table)[0].items()
+        }
+        detail = self.php(detail_parameters)
+        self.assertIn("STATUS=200", detail.stderr)
+        self.assertIn("Validated report XML", detail.stdout)
+        self.assertIn(
+            {key: [value] for key, value in selected.items()},
+            self.links(detail.stdout),
+        )
+        filtered = self.table(
+            self.php(dict(filters, domain="other.example")), "report-groups"
+        )
+        self.assertEqual(filtered.count("<tr>"), 2)
+        self.assertNotIn("<td>example.org</td>", filtered)
+        narrowed = self.table(self.php(dict(
+            selected, start="2026-12-23", end="2026-12-23"
+        )), "group-reports")
+        self.assertEqual(narrowed.count("<tr>"), 2)
+        self.assertNotIn("failure", narrowed)
+        groups = self.table(self.php(dict(
+            filters, start="2026-12-23", end="2026-12-23"
+        )), "report-groups")
+        self.assertRegex(
+            groups, r"<td>1</td>\s*<td>15</td>\s*<td>15</td>\s*<td>0</td>"
+        )
+
+    def test_group_and_member_pagination_are_separate_and_stable(self):
+        reports = []
+        for index in range(101):
+            reports.append(parse_report(report_xml(f"member-{index}")))
+            reports.append(parse_report(report_xml(
+                f"other-{index}"
+            ).replace(b"Example.ORG", f"g{index:03d}.example".encode())))
+        self.store.ingest(self.key, 1, reports, False)
+        filters = {
+            "start": "2026-12-01", "end": "2026-12-31", "domain": "",
+        }
+
+        def page_links(parameters, table_id):
+            response = self.php(parameters)
+            return self.links(self.table(response, table_id)), response
+
+        first, response = page_links(
+            dict(filters, page="1"), "report-groups"
+        )
+        second, _ = page_links(dict(filters, page="2"), "report-groups")
+        self.assertEqual((len(first), len(second)), (100, 2))
+        groups = [link["group"][0] for link in first + second]
+        self.assertEqual(len(set(groups)), 102)
+        self.assertIn(
+            {key: [value] for key, value in dict(filters, page="2").items()},
+            self.links(response.stdout),
+        )
+        identifier = str(self.scalar(
+            "SELECT MIN(id) FROM reports WHERE domain='example.org'"
+        ))
+        selected = dict(filters, group=identifier)
+        first, response = page_links(
+            dict(selected, page="1"), "group-reports"
+        )
+        second, previous = page_links(
+            dict(selected, page="2"), "group-reports"
+        )
+        self.assertEqual((len(first), len(second)), (100, 1))
+        identifiers = [link["id"][0] for link in first + second]
+        self.assertEqual(len(set(identifiers)), 101)
+        for link in first + second:
+            self.assertNotIn("page", link)
+            for key, value in selected.items():
+                self.assertEqual(link[key], [value])
+        self.assertIn(
+            {key: [value] for key, value in dict(selected, page="2").items()},
+            self.links(response.stdout),
+        )
+        self.assertIn(
+            {key: [value] for key, value in dict(selected, page="1").items()},
+            self.links(previous.stdout),
+        )
+
     def test_dashboard_rejects_bad_input_and_missing_authentication(self):
         for parameters in (
             {"domain": "' OR 1=1 --"}, {"start": "2026-02-31"},
             {"end": "2024-01-01"}, {"page": "0"},
             {"domain": ["example.org"]}, {"id": "-1"},
+            {"group": "-1"}, {"group": ["1"]}, {"group": "1 OR 1=1"},
         ):
             with self.subTest(parameters=parameters):
                 self.assertIn("STATUS=400", self.php(parameters).stderr)
@@ -202,6 +365,7 @@ class DatabaseTests(unittest.TestCase):
             self.assertIn("STATUS=403", self.php(**options).stderr)
         self.assertIn("STATUS=405", self.php(method="POST").stderr)
         self.assertIn("STATUS=404", self.php({"id": "999999"}).stderr)
+        self.assertIn("STATUS=404", self.php({"group": "999999"}).stderr)
         unavailable = self.php(config="/nonexistent/dmarc-test.ini")
         self.assertIn("STATUS=503", unavailable.stderr)
         self.assertNotIn(self.password, unavailable.stdout)
@@ -411,7 +575,13 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(status, 200, body)
                 self.assertIn('href="assets/bootstrap.min.css"', body)
                 self.assertIn('rel="icon" href="favicon.ico"', body)
-                self.assertIn(f'href="?id={identifier}"', body)
+                self.assertIn(f"group={identifier}", body)
+                self.assertIn("View reports", body)
+                status, _, body = server.request(
+                    f"/dmarc/?group={identifier}", auth=True
+                )
+                self.assertEqual(status, 200, body)
+                self.assertIn(f"id={identifier}", body)
                 for path in (
                     "/dmarc/style.css", "/dmarc/assets/bootstrap.min.css",
                 ):

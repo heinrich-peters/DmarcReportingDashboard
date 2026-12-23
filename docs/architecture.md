@@ -79,7 +79,12 @@ ignores indentation and attribute ordering, but not element ordering.
 The PHP application requires Apache-provided `REMOTE_USER` and HTTPS and
 accepts GET/HEAD only. Prepared SQL queries use a separate read-only account.
 The Bootstrap layout provides date and policy-domain filters, weighted totals,
-paginated reports/records, sender IPs, reporting partners and escaped XML.
+paginated domain/partner report groups, sender IPs, reporting partners and
+escaped XML. Each group combines the policy domain, organization and contact
+email across the selected interval, showing distinct report counts, weighted
+message/pass/fail totals and the earliest/latest reporting boundaries.
+Drill-down links retain the date/domain filters and lead to paginated
+individual reports and sender records. No schema changes are required.
 
 DMARC passes if **either aligned SPF or aligned DKIM passes**, using
 `policy_evaluated`, not raw authentication results or disposition. Date filters
