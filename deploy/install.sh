@@ -83,11 +83,12 @@ fi
 
 files=(
     dmarc/__init__.py dmarc/ingest.py dmarc/reports.py dmarc/storage.py
+    dmarc/dns.py dmarc/backfill_dns.py
     public/index.php public/style.css public/favicon.ico app/database.php
     config/importer.toml.example config/dashboard.ini.example
     deploy/apache.conf deploy/apache-existing.conf deploy/php-fpm.conf
     deploy/dmarc-import.service deploy/dmarc-import.timer
-    deploy/grants.sql.example sql/schema.sql
+    deploy/grants.sql.example sql/schema.sql sql/migrations/001_sender_dns.sql
     docs/architecture.md docs/installation.md docs/operation.md docs/security.md
 )
 for file in "${files[@]}"; do
@@ -107,7 +108,7 @@ if [[ -z $destdir ]]; then
             python3 python3-defusedxml python3-mysqldb apache2 apache2-utils \
             php8.4-fpm php8.4-mysql libjs-bootstrap5 ca-certificates mariadb-client
     fi
-    for tool in python3 php php-fpm8.4 apache2ctl systemctl; do
+    for tool in python3 php php-fpm8.4 apache2ctl systemctl getent; do
         command -v "$tool" >/dev/null || die "Missing dependency: $tool"
     done
     python3 -c 'import defusedxml, MySQLdb'
@@ -185,7 +186,7 @@ template() {
     fi
 }
 
-for file in __init__.py ingest.py reports.py storage.py; do
+for file in __init__.py ingest.py reports.py storage.py dns.py backfill_dns.py; do
     copy_file "dmarc/$file" "/opt/dmarc/dmarc/$file"
 done
 for file in index.php style.css favicon.ico; do
@@ -209,6 +210,7 @@ for file in architecture installation operation security; do
     copy_file "docs/$file.md" "/usr/share/doc/dmarc/$file.md"
 done
 copy_file sql/schema.sql /usr/share/doc/dmarc/schema.sql
+copy_file sql/migrations/001_sender_dns.sql /usr/share/doc/dmarc/001_sender_dns.sql
 copy_file deploy/grants.sql.example /usr/share/doc/dmarc/grants.sql.example
 
 apache_config=/etc/apache2/sites-available/dmarc.conf

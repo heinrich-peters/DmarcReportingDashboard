@@ -78,15 +78,22 @@ pending moves from the old mailbox.
 
 - Totals are weighted by report `count`, not the number of XML records.
 - DMARC passes when either aligned SPF or aligned DKIM passes.
+- The summary, domain/partner groups and individual-report lists show separate
+  DMARC, aligned SPF and aligned DKIM pass/fail message counts. SPF/DKIM
+  failures include authentication or alignment failures; they are not the raw
+  authentication results retained in report XML. One mechanism can fail while
+  DMARC passes through the other. Messages passing both are counted only once
+  in DMARC pass totals.
 - `none` disposition does not imply pass; overrides may change disposition.
 - Filters use policy domain, not Header From subdomains, and UTC intervals.
 - Overlapping reports are counted whole, not prorated to the chosen dates.
 - The Reports list has one row per policy domain + reporting organization +
   contact email for the selected dates. Counts are distinct reports; message,
-  DMARC pass and DMARC fail totals are weighted by record `count`.
+  DMARC, SPF and DKIM pass/fail totals are weighted by record `count`.
   The period columns show the earliest start and latest end, not a guarantee
   of uninterrupted coverage. Use **View reports** to open the individual
-  reports, then a report identifier to see sender records and retained XML.
+  reports, which also show the per-report message counts for each mechanism.
+  Open a report identifier to see sender records and retained XML.
   These links and back links preserve the selected date/domain filters.
 - Distinct report IDs can overlap statistically. Duplicate identity with
   changed content is rejected; it is not automatically replaced or merged.
@@ -94,12 +101,75 @@ pending moves from the old mailbox.
 
 No automatic sending-policy changes are performed.
 
+## Sender reverse DNS: migration and backfill
+
+The sending-IP table displays cached reverse names beneath each IP. These are
+system resolver results (DNS/NSS, including local hosts-file aliases), not
+verified sender identities. Lookups happen during import, not during page
+loads. Missing names, lookup failures and pending lookups are shown separately.
+Names and negative/error results are cached until an explicit refresh; pending
+entries are retried when seen in a new report or by the backfill command.
+
+For an **existing database**, first back up the database/configuration. Stop
+the importer and apply the following before deploying the new code:
+
+```sh
+sudo -A systemctl stop dmarc-import.timer dmarc-import.service
+sudo -A mariadb dmarc < sql/migrations/001_sender_dns.sql
+sudo -A mariadb <<'SQL'
+GRANT SELECT (source_ip) ON dmarc.records TO 'dmarc_import'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON dmarc.sender_dns TO 'dmarc_import'@'localhost';
+GRANT SELECT ON dmarc.sender_dns TO 'dmarc_view'@'localhost';
+SQL
+sudo -A bash deploy/install.sh update
+```
+
+Use your database/account names and account host instead of these defaults.
+For a remote database, run the migration/grants on that server or use a
+certificate-verified administrator connection as described in the installation
+guide. The migration is idempotent and adds a source-IP index and DNS-cache
+table. Fresh installations already include both in the schema/grants examples.
+Do not rerun the `CREATE USER` statements from the initial grants example.
+
+Fill names for existing records, as the unprivileged importer account, without
+re-importing mail:
+
+```sh
+sudo -A runuser -u dmarc -- sh -c 'cd /opt/dmarc && /usr/bin/python3 -B -m dmarc.backfill_dns --config /etc/dmarc/importer.toml'
+```
+
+This command makes no IMAP connection. It takes the existing importer lock, so
+keep the timer stopped until it finishes. Every unique IP is processed once;
+each result is committed independently. It can be interrupted and rerun to
+resume missing/pending entries. Use `--limit 1000` for a bounded batch, then
+repeat the default command for subsequent batches. Use `--refresh` to recheck
+previously attempted names, including negative/error results; a refresh starts
+from the beginning. DNS calls still have a two-second timeout, but this
+explicit maintenance command has no 30-second total budget.
+
+The command logs resolved, unavailable and missing-name totals. It exits
+nonzero on resolver timeouts/system errors or operational failures; normal
+negative lookups are not errors. Negative results reflect the system resolver's
+answer and cannot reliably distinguish NXDOMAIN from every transient resolver
+failure. The importer logs enrichment failures but continues importing reports.
+Up to 16 valid, deduplicated names are retained per IP; larger results are
+limited with a warning.
+
+After reviewing the results, activate the deployment and resume scheduled
+imports:
+
+```sh
+sudo -A bash deploy/install.sh update --skip-packages --activate
+```
+
 ## Updates and rollback
 
 1. Back up the entire database and protected configuration; test restoration.
 2. Extract a new **trusted** ZIP as an unprivileged user and review changes.
 3. Read its release/schema instructions. No automatic database migrations are
-   attempted. This enhancement requires no schema migration.
+   attempted. For this release, apply the
+   [sender-DNS schema/grant migration](#sender-reverse-dns-migration-and-backfill)
+   before updating/activating code.
    The importer now uses Debian's `python3-mysqldb`; the installer checks that
    `MySQLdb` is importable. Database settings, credentials and stored data do
    not change. If using `--skip-packages`, ensure this package is installed.
@@ -175,7 +245,7 @@ by the importer and web users.
 
 ## Backup, retention and recovery
 
-Back up all four tables with a consistent MariaDB backup, plus protected
+Back up all application tables with a consistent MariaDB backup, plus protected
 configuration, Apache credentials, certificates and required CA PEM files.
 Encrypt/restrict backup access and test restoration. In archive mode, losing
 the database cannot be repaired from the source folder alone.
@@ -184,6 +254,14 @@ Retention is manual. As a database administrator, delete selected `reports`
 by a reviewed `end_epoch` cutoff within a transaction; associated records
 cascade. Keep receipts/checkpoints unless intentionally rebuilding history.
 Deleting stored reports does not make processed messages automatically reimport.
+Sender-DNS cache rows are independent of report deletion and also contain IPs.
+To remove orphaned cache entries during administrator-managed retention:
+
+```sql
+DELETE d FROM sender_dns d
+LEFT JOIN records r ON r.source_ip=d.source_ip
+WHERE r.source_ip IS NULL;
+```
 
 Retained data includes IPs, domains, contacts, complete normalized report XML
 and receipts. Set an appropriate retention/privacy policy and monitor growth.
@@ -201,4 +279,5 @@ Do not grant delete or schema rights to either runtime account.
 | IMAP failure | Folder wire name, account access, certificate trust, UID MOVE support |
 | TLS database error | Correct host/port, server TLS configuration, CA and certificate SAN |
 | Failed receipts | Investigate reported mailbox UIDs, limits and duplicate conflicts |
+| Missing DNS names | Apply DNS schema/grants migration; run backfill; inspect cache status and system resolver logs/configuration |
 | Timer stopped after update | Resolve explicit installer error and rerun activation |

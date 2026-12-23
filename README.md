@@ -30,11 +30,19 @@ database driver is needed. PHP uses its own PDO MySQL driver.
 
 ## Dashboard preview
 
-Rendered from the real PHP application with synthetic sample data:
+Rendered from the real PHP application with synthetic sample data, including
+separate DMARC/aligned SPF/aligned DKIM counts and cached sender names:
 
 ![Desktop dashboard preview](docs/images/dashboard-preview.png)
 
 [Mobile preview](docs/images/dashboard-mobile.png)
+
+Partner-specific reports:
+
+![Partner-specific reports preview](docs/images/partner-reports-preview.png)
+
+[Mobile partner reports](docs/images/partner-reports-mobile.png)
+(table scrolled horizontally to show the authentication counts).
 
 ## ZIP-export installation and updates
 

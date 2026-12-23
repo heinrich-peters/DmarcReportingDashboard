@@ -11,9 +11,12 @@ import unittest
 from html import unescape
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 import MySQLdb
 
+from dmarc.backfill_dns import backfill
+from dmarc.dns import DNSResult
 from dmarc.reports import ReportError, parse_report
 from dmarc.storage import Store
 from tests.test_reports import report_xml
@@ -72,6 +75,13 @@ class DatabaseTests(unittest.TestCase):
             cursor.execute("DELETE FROM reports")
             cursor.execute("DELETE FROM messages")
             cursor.execute("DELETE FROM mailboxes")
+            cursor.execute("DELETE FROM sender_dns")
+        lookup = patch(
+            "dmarc.dns.ReverseDNS.lookup",
+            return_value=DNSResult((), "not_found"),
+        )
+        self.dns_lookup = lookup.start()
+        self.addCleanup(lookup.stop)
         self.store = Store(self.config)
         self.store.lock()
         self.key = "a" * 64
@@ -193,6 +203,93 @@ class DatabaseTests(unittest.TestCase):
         empty = self.php(dict(parameters, domain="other.example"))
         self.assertIn("<strong>0</strong>", empty.stdout)
 
+    def test_sender_names_are_cached_and_do_not_change_message_totals(self):
+        self.dns_lookup.side_effect = [
+            DNSResult(("mail.example", "mx.example"), "resolved"),
+            DNSResult((), "not_found"),
+            DNSResult((), "timeout"),
+        ]
+        reports = [
+            parse_report(report_xml(str(index)).replace(
+                b"2001:db8::1", ip.encode()
+            ))
+            for index, ip in enumerate((
+                "2001:db8::1", "2001:db8::1",
+                "2001:db8::2", "2001:db8::2", "2001:db8::3",
+            ))
+        ]
+        self.store.ingest(self.key, 1, reports, False)
+        self.assertEqual(self.dns_lookup.call_count, 3)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM sender_dns"), 3)
+        self.assertEqual(self.store.status(self.key, 1), (("imported", 0),))
+        parameters = {"start": "2026-12-01", "end": "2026-12-31"}
+        response = self.php(parameters)
+        self.assertIn("STATUS=200", response.stderr)
+        self.assertIn("<strong>60</strong>", response.stdout)
+        self.assertIn('text-body-secondary">mail.example, mx.example</span>',
+                      response.stdout)
+        self.assertIn("No reverse DNS name", response.stdout)
+        self.assertIn("DNS lookup unavailable", response.stdout)
+        with self.admin.cursor() as cursor:
+            cursor.execute(
+                "UPDATE sender_dns SET hostnames=%s "
+                "WHERE source_ip='2001:db8::1'",
+                (json.dumps(["<script>untrusted</script>"]),),
+            )
+        response = self.php(parameters)
+        self.assertNotIn("<script>", response.stdout)
+        self.assertIn(
+            "&lt;script&gt;untrusted&lt;/script&gt;", response.stdout
+        )
+
+    def test_dns_backfill_is_resumable_and_can_refresh_cached_results(self):
+        reports = [
+            parse_report(report_xml(str(index)).replace(
+                b"2001:db8::1", f"2001:db8::{index}".encode()
+            )) for index in range(1, 4)
+        ]
+        self.store.ingest(self.key, 1, reports, False)
+        with self.admin.cursor() as cursor:
+            cursor.execute("DELETE FROM sender_dns")
+        self.dns_lookup.reset_mock()
+        self.dns_lookup.return_value = DNSResult(
+            ("restored.example",), "resolved"
+        )
+        self.assertEqual(backfill(self.store, limit=2)["resolved"], 2)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM sender_dns"), 2)
+        self.assertEqual(backfill(self.store)["resolved"], 1)
+        self.assertEqual(backfill(self.store).total(), 0)
+        self.assertEqual(self.dns_lookup.call_count, 3)
+        self.dns_lookup.return_value = DNSResult((), "pending")
+        self.assertEqual(backfill(self.store, refresh=True)["pending"], 3)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM sender_dns WHERE checked_at IS NULL"
+        ), 3)
+        self.dns_lookup.return_value = DNSResult(
+            ("retried.example",), "resolved"
+        )
+        self.assertEqual(backfill(self.store)["resolved"], 3)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM sender_dns WHERE checked_at IS NOT NULL"
+        ), 3)
+
+    def test_dns_schema_upgrade_is_idempotent(self):
+        self.store.connection.rollback()
+        with self.admin.cursor() as cursor:
+            cursor.execute("DROP TABLE sender_dns")
+            cursor.execute("ALTER TABLE records DROP INDEX records_source_ip")
+            migration = (
+                ROOT / "sql/migrations/001_sender_dns.sql"
+            ).read_text()
+            for _ in range(2):
+                for statement in migration.split(";"):
+                    if statement.strip():
+                        cursor.execute(statement)
+        self.store.ingest(
+            self.key, 1, [parse_report(report_xml("migrated"))], False
+        )
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM sender_dns"), 1)
+
     def table(self, response, identifier):
         self.assertIn("STATUS=200", response.stderr)
         marker = f'<table id="{identifier}"'
@@ -204,6 +301,13 @@ class DatabaseTests(unittest.TestCase):
             parse_qs(urlsplit(unescape(href)).query, keep_blank_values=True)
             for href in re.findall(r'href="([^"]+)"', markup)
         ]
+
+    def assert_counts(self, markup, *values):
+        pattern = r"\s*".join(
+            r"<td(?:\s[^>]*)?>" + re.escape(value) + r"</td>"
+            for value in values
+        )
+        self.assertRegex(markup, pattern)
 
     def test_report_groups_aggregate_domains_partners_and_filters(self):
         extra_record = report_xml("extra", 3).split(
@@ -241,16 +345,14 @@ class DatabaseTests(unittest.TestCase):
             "start": "2026-12-01", "end": "2026-12-31", "domain": "",
         }
         table = self.table(self.php(filters), "report-groups")
-        self.assertEqual(table.count("<tr>"), 5)
+        self.assertEqual(table.count("<tr>"), 6)
         row = next(
             row for row in table.split("<tr>")
-            if "<td>example.org</td>" in row
+            if ">example.org</td>" in row
             and "<td>Example Reporter<span" in row
             and ">reports@example.net</span>" in row
         )
-        self.assertRegex(
-            row, r"<td>2</td>\s*<td>23</td>\s*<td>15</td>\s*<td>8</td>"
-        )
+        self.assert_counts(row, "2", "23", "15", "8")
         self.assertIn("2026-12-23 00:00:00", row)
         self.assertIn("2026-12-24 23:59:59", row)
         selected = {
@@ -261,7 +363,7 @@ class DatabaseTests(unittest.TestCase):
         )
         members = self.php(selected)
         table = self.table(members, "group-reports")
-        self.assertEqual(table.count("<tr>"), 3)
+        self.assertEqual(table.count("<tr>"), 4)
         self.assertNotIn("<script>", members.stdout)
         self.assertIn("&lt;script&gt;first&lt;/script&gt;", table)
         self.assertNotIn("other-org", table)
@@ -285,19 +387,78 @@ class DatabaseTests(unittest.TestCase):
         filtered = self.table(
             self.php(dict(filters, domain="other.example")), "report-groups"
         )
-        self.assertEqual(filtered.count("<tr>"), 2)
-        self.assertNotIn("<td>example.org</td>", filtered)
+        self.assertEqual(filtered.count("<tr>"), 3)
+        self.assertNotIn(">example.org</td>", filtered)
         narrowed = self.table(self.php(dict(
             selected, start="2026-12-23", end="2026-12-23"
         )), "group-reports")
-        self.assertEqual(narrowed.count("<tr>"), 2)
+        self.assertEqual(narrowed.count("<tr>"), 3)
         self.assertNotIn("failure", narrowed)
         groups = self.table(self.php(dict(
             filters, start="2026-12-23", end="2026-12-23"
         )), "report-groups")
-        self.assertRegex(
-            groups, r"<td>1</td>\s*<td>15</td>\s*<td>15</td>\s*<td>0</td>"
+        self.assert_counts(groups, "1", "15", "15", "0")
+
+    def test_partner_report_counts_use_alignment_and_message_weights(self):
+        records = []
+        for dkim, spf, count in (
+            ("fail", "pass", 1200), ("pass", "fail", 7),
+            ("pass", "pass", 5), ("fail", "fail", 9),
+        ):
+            xml = report_xml(count=count).replace(
+                b"<dkim>fail</dkim>", f"<dkim>{dkim}</dkim>".encode()
+            ).replace(
+                b"<spf>pass</spf>", f"<spf>{spf}</spf>".encode()
+            )
+            records.append(
+                b"<record>" + xml.split(b"<record>", 1)[1].split(
+                    b"</record>", 1
+                )[0] + b"</record>"
+            )
+        mixed = (
+            report_xml("mixed").split(b"<record>", 1)[0]
+            + b"".join(records) + b"</feedback>"
         )
+        failed = report_xml("failed", 8).replace(
+            b"<spf>pass</spf>", b"<spf>fail</spf>"
+        )
+        self.store.ingest(self.key, 1, [
+            parse_report(mixed), parse_report(failed),
+        ], False)
+        identifier = str(self.scalar("SELECT MIN(id) FROM reports"))
+        filters = {"start": "2026-12-01", "end": "2026-12-31"}
+        overview = self.php(filters)
+        for label, count in (
+            ("DMARC pass", "1,212"), ("DMARC fail", "17"),
+            ("Aligned SPF pass", "1,205"), ("Aligned SPF fail", "24"),
+            ("Aligned DKIM pass", "12"), ("Aligned DKIM fail", "1,217"),
+        ):
+            with self.subTest(label=label):
+                self.assertIn(
+                    f"<h2>{label}</h2><strong>{count}</strong>",
+                    overview.stdout,
+                )
+        groups = self.table(overview, "report-groups")
+        self.assert_counts(
+            groups, "2", "1,229", "1,212", "17", "1,205", "24", "12", "1,217"
+        )
+        table = self.table(self.php({
+            "group": identifier, "start": "2026-12-01", "end": "2026-12-31",
+        }), "group-reports")
+        self.assertIn('scope="colgroup">DMARC</th>', table)
+        self.assertIn('scope="colgroup">Aligned SPF</th>', table)
+        self.assertIn('scope="colgroup">Aligned DKIM</th>', table)
+        self.assertEqual(table.count("<tr>"), 4)
+        mixed_row = next(
+            row for row in table.split("<tr>") if ">mixed</a>" in row
+        )
+        failed_row = next(
+            row for row in table.split("<tr>") if ">failed</a>" in row
+        )
+        self.assert_counts(
+            mixed_row, "1,212", "9", "1,205", "16", "12", "1,209"
+        )
+        self.assert_counts(failed_row, "0", "8", "0", "8", "0", "8")
 
     def test_group_and_member_pagination_are_separate_and_stable(self):
         reports = []

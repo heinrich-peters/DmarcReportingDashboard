@@ -61,14 +61,15 @@ The [operations guide](operation.md) explains retry and recovery semantics.
 | --- | --- |
 | `reports` | Organization/contact/ID, policy domain, UTC interval, published policy, content fingerprint and retained XML |
 | `records` | Report-associated source IPs, message counts, dispositions, aligned results and Header From domains |
+| `sender_dns` | Cached system reverse names, lookup status and check time per source IP |
 | `mailboxes` | UID checkpoint per mailbox identity and UIDVALIDITY |
 | `messages` | Durable imported/ignored/failed receipts and pending archive operations |
 
 Records reference reports with cascading deletion. Runtime accounts cannot
 delete data. Reports are immutable to the importer; only receipt/checkpoint
-tables are updated. The importer takes a MariaDB advisory lock to prevent
-simultaneous import runs. The schema is unchanged by the Bootstrap/remote
-database enhancement.
+tables and sender-name metadata are updated. The importer and DNS backfill
+take the same MariaDB advisory lock to prevent concurrent maintenance/import
+runs. Existing deployments need the sender-DNS migration.
 
 The report identity is a hash of organization, lowercased contact, report ID
 and normalized policy domain, not the date alone. The content fingerprint
@@ -82,9 +83,21 @@ The Bootstrap layout provides date and policy-domain filters, weighted totals,
 paginated domain/partner report groups, sender IPs, reporting partners and
 escaped XML. Each group combines the policy domain, organization and contact
 email across the selected interval, showing distinct report counts, weighted
-message/pass/fail totals and the earliest/latest reporting boundaries.
+message totals, separate DMARC and aligned SPF/DKIM pass/fail counts, and the
+earliest/latest reporting boundaries. The same classification and weighting
+are used in summary cards, grouped rows and individual-report lists.
 Drill-down links retain the date/domain filters and lead to paginated
-individual reports and sender records. No schema changes are required.
+individual reports and sender records.
+
+Sender reverse names are cached separately in `sender_dns`, keyed by source
+IP with lookup status/time and up to 16 normalized names. New report imports
+enrich previously unseen or pending IPs using Debian's `getent hosts`
+(`libc-bin`). Each lookup is limited to two seconds, with a total 30-second
+DNS budget per importer invocation; deferred IPs remain pending. DNS failure
+does not roll back valid reports. PHP only reads cached names and never
+performs lookups. A separate backfill command processes existing IPs in
+100-address batches with per-address commits and can refresh cached results.
+Existing databases require the sender-DNS migration and additional grants.
 
 DMARC passes if **either aligned SPF or aligned DKIM passes**, using
 `policy_evaluated`, not raw authentication results or disposition. Date filters

@@ -117,6 +117,19 @@ try {
             $where .= ' AND r.domain=?';
             $bindings[] = $domain;
         }
+        $authenticationTotals = "
+            COALESCE(SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
+                THEN c.message_count ELSE 0 END),0) AS passed,
+            COALESCE(SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
+                THEN c.message_count ELSE 0 END),0) AS failed,
+            COALESCE(SUM(CASE WHEN c.spf='pass'
+                THEN c.message_count ELSE 0 END),0) AS spf_passed,
+            COALESCE(SUM(CASE WHEN c.spf='fail'
+                THEN c.message_count ELSE 0 END),0) AS spf_failed,
+            COALESCE(SUM(CASE WHEN c.dkim='pass'
+                THEN c.message_count ELSE 0 END),0) AS dkim_passed,
+            COALESCE(SUM(CASE WHEN c.dkim='fail'
+                THEN c.message_count ELSE 0 END),0) AS dkim_failed";
         if ($groupId !== null) {
             $group = query(
                 $db,
@@ -131,7 +144,10 @@ try {
             $reports = query(
                 $db,
                 "SELECT r.id, r.report_identifier, r.begin_epoch, r.end_epoch,
-                    r.published_policy FROM reports r WHERE $where
+                    r.published_policy, $authenticationTotals
+                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
+                 GROUP BY r.id, r.report_identifier, r.begin_epoch, r.end_epoch,
+                    r.published_policy
                  ORDER BY r.begin_epoch DESC, r.id DESC LIMIT 101 OFFSET " . $offset,
                 $bindings
             )->fetchAll();
@@ -139,22 +155,32 @@ try {
             $summary = query(
                 $db,
                 "SELECT COUNT(DISTINCT r.id) AS reports, COALESCE(SUM(c.message_count),0) AS total,
-                    COALESCE(SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
-                        THEN c.message_count ELSE 0 END),0) AS passed,
-                    COALESCE(SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                        THEN c.message_count ELSE 0 END),0) AS failed
+                    $authenticationTotals
                  FROM reports r JOIN records c ON c.report_id=r.id WHERE $where",
                 $bindings
             )->fetch();
             $senders = query(
                 $db,
-                "SELECT c.source_ip, SUM(c.message_count) AS total,
-                    SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                        THEN c.message_count ELSE 0 END) AS failed
-                 FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
-                 GROUP BY c.source_ip ORDER BY total DESC, c.source_ip LIMIT 50",
+                "SELECT s.source_ip, s.total, s.failed, d.hostnames, d.status
+                 FROM (
+                    SELECT c.source_ip, SUM(c.message_count) AS total,
+                        SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
+                            THEN c.message_count ELSE 0 END) AS failed
+                    FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
+                    GROUP BY c.source_ip ORDER BY total DESC, c.source_ip LIMIT 50
+                 ) s LEFT JOIN sender_dns d ON d.source_ip=s.source_ip
+                 ORDER BY s.total DESC, s.source_ip",
                 $bindings
             )->fetchAll();
+            foreach ($senders as $index => $sender) {
+                $names = json_decode($sender['hostnames'] ?? '[]', true, 512, JSON_THROW_ON_ERROR);
+                if (!is_array($names) || !array_is_list($names)
+                    || count(array_filter($names, 'is_string')) !== count($names)
+                    || ($sender['status'] === 'resolved' && !$names)) {
+                    throw new RuntimeException('Invalid cached sender names');
+                }
+                $senders[$index]['names'] = implode(', ', $names);
+            }
             $partners = query(
                 $db,
                 "SELECT r.organization, r.reporter_email, COUNT(DISTINCT r.id) AS reports,
@@ -168,10 +194,7 @@ try {
                 $db,
                 "SELECT MIN(r.id) AS id, r.domain, r.organization, r.reporter_email,
                     COUNT(DISTINCT r.id) AS reports, SUM(c.message_count) AS total,
-                    SUM(CASE WHEN c.dkim='pass' OR c.spf='pass'
-                        THEN c.message_count ELSE 0 END) AS passed,
-                    SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                        THEN c.message_count ELSE 0 END) AS failed,
+                    $authenticationTotals,
                     MIN(r.begin_epoch) AS begin_epoch, MAX(r.end_epoch) AS end_epoch
                  FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
                  GROUP BY r.domain, r.organization, r.reporter_email
@@ -232,7 +255,7 @@ function pagination(array $items, int $page): void
 <main class="container-xxl py-4">
 <p class="alert alert-info small mb-4">Reports are unverified receiver claims, not proof of sender legitimacy.
 DMARC passes when either aligned DKIM or aligned SPF passes; disposition is not the pass/fail result.
-All times are UTC.</p>
+SPF and DKIM counts use aligned results, not raw authentication results. All times are UTC.</p>
 <?php if ($detailId !== null): ?>
     <a class="btn btn-outline-secondary btn-sm mb-3" href="?<?= escape(http_build_query($filters + ($groupId === null ? [] : ['group' => $groupId]))) ?>"><?= $groupId === null ? 'Back to overview' : 'Back to reports' ?></a>
     <h2 class="h4"><?= escape($report['domain']) ?>: <?= escape($report['report_identifier']) ?></h2>
@@ -264,14 +287,23 @@ All times are UTC.</p>
     <p><?= escape($group['organization']) ?> (<?= escape($group['reporter_email']) ?>)</p>
     <p class="small text-body-secondary">Reports overlapping <?= escape($start->format('Y-m-d')) ?> through <?= escape($end->format('Y-m-d')) ?>, counted in full. All times are UTC.</p>
     <div class="table-responsive card border-0 shadow-sm px-3"><table id="group-reports" class="table table-hover align-middle">
-        <caption>Individual reports (100 per page)</caption>
-        <thead><tr><th>Report</th><th>Period start</th><th>Period end</th><th>Policy</th></tr></thead>
+        <caption>Individual reports (100 per page); all pass/fail values are message counts.</caption>
+        <thead>
+            <tr><th rowspan="2" scope="col">Report</th><th rowspan="2" scope="col">Period start</th><th rowspan="2" scope="col">Period end</th><th rowspan="2" scope="col">Policy</th><th colspan="2" scope="colgroup">DMARC</th><th colspan="2" scope="colgroup">Aligned SPF</th><th colspan="2" scope="colgroup">Aligned DKIM</th></tr>
+            <tr><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th></tr>
+        </thead>
         <tbody>
         <?php foreach (array_slice($reports, 0, 100) as $item): ?>
-            <tr><td><a href="?<?= escape(http_build_query($filters + ['group' => $groupId, 'id' => $item['id']])) ?>"><?= escape($item['report_identifier']) ?></a></td>
-                <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['begin_epoch'])) ?></td>
-                <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['end_epoch'])) ?></td>
-                <td><span class="badge text-bg-light border"><?= escape($item['published_policy']) ?></span></td></tr>
+            <tr><td class="text-nowrap"><a href="?<?= escape(http_build_query($filters + ['group' => $groupId, 'id' => $item['id']])) ?>"><?= escape($item['report_identifier']) ?></a></td>
+                <td class="text-nowrap"><?= escape(gmdate('Y-m-d H:i:s', (int) $item['begin_epoch'])) ?></td>
+                <td class="text-nowrap"><?= escape(gmdate('Y-m-d H:i:s', (int) $item['end_epoch'])) ?></td>
+                <td><span class="badge text-bg-light border"><?= escape($item['published_policy']) ?></span></td>
+                <td class="text-nowrap"><?= escape(number($item['passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['failed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['spf_passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['spf_failed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['dkim_passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['dkim_failed'])) ?></td></tr>
         <?php endforeach; ?>
         </tbody>
     </table></div>
@@ -295,22 +327,33 @@ All times are UTC.</p>
         <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100"><div class="card-body"><h2>Messages</h2><strong><?= escape(number($summary['total'])) ?></strong><p class="small text-body-secondary mb-0">Reported message volume</p></div></article></div>
         <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-success border-4"><div class="card-body text-success"><h2>DMARC pass</h2><strong><?= escape(number($summary['passed'])) ?></strong><p class="small text-body-secondary mb-0">Aligned SPF or DKIM passes</p></div></article></div>
         <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-danger border-4"><div class="card-body text-danger"><h2>DMARC fail</h2><strong><?= escape(number($summary['failed'])) ?></strong><p class="small text-body-secondary mb-0">Neither aligned result passes</p></div></article></div>
+        <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-success border-4"><div class="card-body text-success"><h2>Aligned SPF pass</h2><strong><?= escape(number($summary['spf_passed'])) ?></strong><p class="small text-body-secondary mb-0">SPF passes and aligns</p></div></article></div>
+        <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-danger border-4"><div class="card-body text-danger"><h2>Aligned SPF fail</h2><strong><?= escape(number($summary['spf_failed'])) ?></strong><p class="small text-body-secondary mb-0">SPF authentication or alignment fails</p></div></article></div>
+        <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-success border-4"><div class="card-body text-success"><h2>Aligned DKIM pass</h2><strong><?= escape(number($summary['dkim_passed'])) ?></strong><p class="small text-body-secondary mb-0">DKIM passes and aligns</p></div></article></div>
+        <div class="col-6 col-lg-3"><article class="card border-0 shadow-sm h-100 border-start border-danger border-4"><div class="card-body text-danger"><h2>Aligned DKIM fail</h2><strong><?= escape(number($summary['dkim_failed'])) ?></strong><p class="small text-body-secondary mb-0">DKIM authentication or alignment fails</p></div></article></div>
     </section>
     <p class="small text-body-secondary">Last processed message: <?= escape($health['latest'] ?? 'No messages processed') ?>.
         Failed message receipts (all mailboxes): <?= escape(number($health['failed'])) ?>.
         Administrators should inspect importer logs and retry failures.</p>
     <h2 class="h5 mt-4 mb-3">Reports by domain and partner</h2>
     <div class="table-responsive card border-0 shadow-sm px-3"><table id="report-groups" class="table table-hover align-middle">
-        <caption>100 domain/partner groups per page. Partners are identified by organization and contact email.</caption>
-        <thead><tr><th>Domain</th><th>Partner</th><th>Reports</th><th>Messages</th><th>DMARC pass</th><th>DMARC fail</th><th>Period start</th><th>Period end</th><th>Details</th></tr></thead>
+        <caption>100 domain/partner groups per page. Partners are identified by organization and contact email. All pass/fail values are message counts.</caption>
+        <thead>
+            <tr><th rowspan="2" scope="col">Domain</th><th rowspan="2" scope="col">Partner</th><th rowspan="2" scope="col">Reports</th><th rowspan="2" scope="col">Messages</th><th colspan="2" scope="colgroup">DMARC</th><th colspan="2" scope="colgroup">Aligned SPF</th><th colspan="2" scope="colgroup">Aligned DKIM</th><th rowspan="2" scope="col">Period start</th><th rowspan="2" scope="col">Period end</th><th rowspan="2" scope="col">Details</th></tr>
+            <tr><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th></tr>
+        </thead>
         <tbody>
         <?php foreach (array_slice($groups, 0, 100) as $item): ?>
-            <tr><td><?= escape($item['domain']) ?></td>
+            <tr><td class="text-nowrap"><?= escape($item['domain']) ?></td>
                 <td><?= escape($item['organization']) ?><span class="d-block small text-body-secondary"><?= escape($item['reporter_email']) ?></span></td>
-                <td><?= escape(number($item['reports'])) ?></td>
-                <td><?= escape(number($item['total'])) ?></td>
-                <td><?= escape(number($item['passed'])) ?></td>
-                <td><?= escape(number($item['failed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['reports'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['total'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['failed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['spf_passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['spf_failed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['dkim_passed'])) ?></td>
+                <td class="text-nowrap"><?= escape(number($item['dkim_failed'])) ?></td>
                 <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['begin_epoch'])) ?></td>
                 <td><?= escape(gmdate('Y-m-d H:i:s', (int) $item['end_epoch'])) ?></td>
                 <td><a href="?<?= escape(http_build_query($filters + ['group' => $item['id']])) ?>">View reports</a></td></tr>
@@ -326,7 +369,17 @@ All times are UTC.</p>
         <thead><tr><th>Source IP</th><th>Messages</th><th>DMARC fail</th></tr></thead>
         <tbody>
         <?php foreach ($senders as $sender): ?>
-            <tr><td><?= escape($sender['source_ip']) ?></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td></tr>
+            <tr><td><?= escape($sender['source_ip']) ?><span class="d-block small text-body-secondary"><?php
+                if ($sender['status'] === 'resolved') {
+                    echo escape($sender['names']);
+                } elseif ($sender['status'] === 'not_found') {
+                    echo 'No reverse DNS name';
+                } elseif (in_array($sender['status'], ['timeout', 'error'], true)) {
+                    echo 'DNS lookup unavailable';
+                } else {
+                    echo 'DNS lookup pending';
+                }
+            ?></span></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td></tr>
         <?php endforeach; ?>
         </tbody>
     </table></div>

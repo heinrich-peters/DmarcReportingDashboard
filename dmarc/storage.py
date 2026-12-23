@@ -1,10 +1,12 @@
 """MariaDB persistence over a local socket or certificate-verified TLS."""
 
+import json
 import re
 import tempfile
 
 import MySQLdb
 
+from dmarc.dns import ReverseDNS
 from dmarc.reports import Report, ReportError
 
 
@@ -36,8 +38,9 @@ def validate_database_config(config):
 
 
 class Store:
-    def __init__(self, config):
+    def __init__(self, config, dns_budget: float | None = 30.0):
         validate_database_config(config)
+        self.dns = ReverseDNS(dns_budget)
         options = dict(
             user=config["user"],
             password=config["password"], database=config["name"],
@@ -111,6 +114,8 @@ class Store:
             if existing[0][0] != report.fingerprint:
                 raise ReportError("Conflicting duplicate report identity")
             return
+        for source_ip in sorted({row.source_ip for row in report.records}):
+            self.resolve_ip(source_ip)
         with self.connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO reports "
@@ -131,6 +136,24 @@ class Store:
                   row.dkim, row.spf, row.header_from)
                  for row in report.records],
             )
+
+    def resolve_ip(self, source_ip: str, refresh: bool = False):
+        cached = self.execute(
+            "SELECT status FROM sender_dns WHERE source_ip=%s", (source_ip,)
+        )
+        if cached and cached[0][0] != "pending" and not refresh:
+            return cached[0][0]
+        result = self.dns.lookup(source_ip)
+        self.execute(
+            "INSERT INTO sender_dns "
+            "(source_ip, hostnames, status, checked_at) "
+            "VALUES (%s,%s,%s,IF(%s='pending',NULL,UTC_TIMESTAMP())) "
+            "ON DUPLICATE KEY UPDATE hostnames=VALUES(hostnames), "
+            "status=VALUES(status), checked_at=VALUES(checked_at)",
+            (source_ip, json.dumps(result.hostnames), result.status,
+             result.status),
+        )
+        return result.status
 
     def receipt(self, key, uid, status, archive=False, error=None):
         self.execute(

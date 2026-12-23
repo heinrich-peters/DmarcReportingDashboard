@@ -29,7 +29,15 @@ CREATE TABLE records (
     spf VARCHAR(4) CHARACTER SET ascii NOT NULL,
     header_from VARCHAR(253) CHARACTER SET ascii NOT NULL,
     FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE CASCADE,
-    INDEX report_records (report_id, id)
+    INDEX report_records (report_id, id),
+    INDEX records_source_ip (source_ip)
+) ENGINE=InnoDB;
+
+CREATE TABLE sender_dns (
+    source_ip VARCHAR(45) CHARACTER SET ascii PRIMARY KEY,
+    hostnames JSON NOT NULL,
+    status ENUM('resolved', 'not_found', 'timeout', 'error', 'pending') NOT NULL,
+    checked_at TIMESTAMP NULL DEFAULT NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE mailboxes (

@@ -85,6 +85,18 @@ filter range and bounded page sizes. Aggregate scans still grow with data
 volume. Put the dashboard behind a VPN/IP allowlist if practical; add
 authentication rate limiting at the web/network layer.
 
+Reverse names are untrusted metadata, not proof of ownership, authorization
+or DMARC alignment. The importer invokes `/usr/bin/getent` without a shell,
+only for validated IP addresses. System DNS/NSS configuration (including
+hosts-file aliases) determines the results; no forward-confirmation check is
+implied. Returned names are normalized/validated and limited to 16 per IP.
+Each lookup has a two-second timeout and importer DNS work has a 30-second
+total budget. Errors are logged, cached and do not block report ingestion;
+deferred entries remain pending. The explicit backfill command has per-lookup
+timeouts but no total DNS budget. PHP performs no DNS queries and escapes
+cached names. Keep resolver access/configuration restricted and monitor
+cache status and lookup logs. DNS names are stale until explicitly refreshed.
+
 ## Deployment and updates
 
 Review ZIP exports before running their installer as root. Extract as an

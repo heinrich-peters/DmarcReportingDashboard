@@ -45,6 +45,8 @@ Only `www/` is web-accessible; credentials stay under `/etc/dmarc`.
 The Python database driver is `MySQLdb` from Debian's `python3-mysqldb`.
 No additional Python database driver is required; the PHP dashboard continues
 to use PDO MySQL.
+Reverse lookups use `getent` from Debian's essential `libc-bin` package; no
+additional Python DNS package is needed.
 
 It deliberately does **not** create a database, invent passwords, issue
 certificates or enable the application site/import timer on the first install.
@@ -73,6 +75,9 @@ reuse it unless you explicitly select a different mode.
 For installations using the older `/var/www/dmarc` layout, follow the
 [web-directory migration procedure](operation.md#migrating-the-web-directories-to-optdmarc)
 before activating an update.
+Existing deployments must also apply the
+[sender-DNS schema/grant migration](operation.md#sender-reverse-dns-migration-and-backfill)
+before deploying/activating this version. No report re-import is needed.
 
 ## 2. Database setup
 
