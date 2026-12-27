@@ -90,6 +90,25 @@ if ($domain !== '' && !preg_match(
     stop(400, 'Enter an ASCII or punycode policy domain.');
 }
 $filters = ['start' => $start->format('Y-m-d'), 'end' => $end->format('Y-m-d'), 'domain' => $domain];
+$sortColumns = [
+    'domain' => 'r.domain',
+    'partner' => 'r.organization',
+    'reports' => 'reports',
+    'messages' => 'total',
+    'dmarc_pass' => 'passed',
+    'dmarc_fail' => 'failed',
+    'spf_pass' => 'spf_passed',
+    'spf_fail' => 'spf_failed',
+    'dkim_pass' => 'dkim_passed',
+    'dkim_fail' => 'dkim_failed',
+    'period_start' => 'begin_epoch',
+    'period_end' => 'end_epoch',
+];
+$sort = parameter('sort', 'domain');
+$direction = parameter('direction', 'asc');
+if (!isset($sortColumns[$sort]) || !in_array($direction, ['asc', 'desc'], true)) {
+    stop(400, 'Invalid sort parameter.');
+}
 
 try {
     $configPath = getenv('DMARC_DASHBOARD_CONFIG') ?: '/etc/dmarc/dashboard.ini';
@@ -161,11 +180,16 @@ try {
             )->fetch();
             $senders = query(
                 $db,
-                "SELECT s.source_ip, s.total, s.failed, d.hostnames, d.status
+                "SELECT s.source_ip, s.total, s.failed, s.spf_failed, s.dkim_failed,
+                    d.hostnames, d.status
                  FROM (
                     SELECT c.source_ip, SUM(c.message_count) AS total,
                         SUM(CASE WHEN c.dkim='fail' AND c.spf='fail'
-                            THEN c.message_count ELSE 0 END) AS failed
+                            THEN c.message_count ELSE 0 END) AS failed,
+                        SUM(CASE WHEN c.spf='fail'
+                            THEN c.message_count ELSE 0 END) AS spf_failed,
+                        SUM(CASE WHEN c.dkim='fail'
+                            THEN c.message_count ELSE 0 END) AS dkim_failed
                     FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
                     GROUP BY c.source_ip ORDER BY total DESC, c.source_ip LIMIT 50
                  ) s LEFT JOIN sender_dns d ON d.source_ip=s.source_ip
@@ -198,7 +222,7 @@ try {
                     MIN(r.begin_epoch) AS begin_epoch, MAX(r.end_epoch) AS end_epoch
                  FROM reports r JOIN records c ON c.report_id=r.id WHERE $where
                  GROUP BY r.domain, r.organization, r.reporter_email
-                 ORDER BY end_epoch DESC, r.domain, r.organization, r.reporter_email
+                 ORDER BY {$sortColumns[$sort]} $direction, r.domain, r.organization, r.reporter_email
                  LIMIT 101 OFFSET " . $offset,
                 $bindings
             )->fetchAll();
@@ -227,6 +251,18 @@ function pagination(array $items, int $page): void
         echo '<a class="btn btn-outline-secondary btn-sm" href="?' . escape(http_build_query($parameters)) . '">Next</a>';
     }
     echo '</nav>';
+}
+
+function sortHeader(string $key, string $label, string $sort, string $direction, array $filters, bool $rowspan = false): void
+{
+    $active = $key === $sort;
+    $nextDirection = $active && $direction === 'asc' ? 'desc' : 'asc';
+    $parameters = $filters + ['sort' => $key, 'direction' => $nextDirection];
+    echo '<th scope="col"' . ($rowspan ? ' rowspan="2"' : '')
+        . ($active ? ' aria-sort="' . ($direction === 'asc' ? 'ascending' : 'descending') . '"' : '')
+        . '><a href="?' . escape(http_build_query($parameters)) . '">'
+        . escape($label) . ($active ? ($direction === 'asc' ? ' &#9650;' : ' &#9660;') : '')
+        . '</a></th>';
 }
 ?>
 <!doctype html>
@@ -337,10 +373,26 @@ SPF and DKIM counts use aligned results, not raw authentication results. All tim
         Administrators should inspect importer logs and retry failures.</p>
     <h2 class="h5 mt-4 mb-3">Reports by domain and partner</h2>
     <div class="table-responsive card border-0 shadow-sm px-3"><table id="report-groups" class="table table-hover align-middle">
-        <caption>100 domain/partner groups per page. Partners are identified by organization and contact email. All pass/fail values are message counts.</caption>
+        <caption>100 domain/partner groups per page. Select a column heading to sort. Partners are identified by organization and contact email. All pass/fail values are message counts.</caption>
         <thead>
-            <tr><th rowspan="2" scope="col">Domain</th><th rowspan="2" scope="col">Partner</th><th rowspan="2" scope="col">Reports</th><th rowspan="2" scope="col">Messages</th><th colspan="2" scope="colgroup">DMARC</th><th colspan="2" scope="colgroup">Aligned SPF</th><th colspan="2" scope="colgroup">Aligned DKIM</th><th rowspan="2" scope="col">Period start</th><th rowspan="2" scope="col">Period end</th><th rowspan="2" scope="col">Details</th></tr>
-            <tr><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Pass</th><th scope="col">Fail</th></tr>
+            <tr>
+                <?php sortHeader('domain', 'Domain', $sort, $direction, $filters, true); ?>
+                <?php sortHeader('partner', 'Partner', $sort, $direction, $filters, true); ?>
+                <?php sortHeader('reports', 'Reports', $sort, $direction, $filters, true); ?>
+                <?php sortHeader('messages', 'Messages', $sort, $direction, $filters, true); ?>
+                <th colspan="2" scope="colgroup">DMARC</th><th colspan="2" scope="colgroup">Aligned SPF</th><th colspan="2" scope="colgroup">Aligned DKIM</th>
+                <?php sortHeader('period_start', 'Period start', $sort, $direction, $filters, true); ?>
+                <?php sortHeader('period_end', 'Period end', $sort, $direction, $filters, true); ?>
+                <th rowspan="2" scope="col">Details</th>
+            </tr>
+            <tr>
+                <?php sortHeader('dmarc_pass', 'Pass', $sort, $direction, $filters); ?>
+                <?php sortHeader('dmarc_fail', 'Fail', $sort, $direction, $filters); ?>
+                <?php sortHeader('spf_pass', 'Pass', $sort, $direction, $filters); ?>
+                <?php sortHeader('spf_fail', 'Fail', $sort, $direction, $filters); ?>
+                <?php sortHeader('dkim_pass', 'Pass', $sort, $direction, $filters); ?>
+                <?php sortHeader('dkim_fail', 'Fail', $sort, $direction, $filters); ?>
+            </tr>
         </thead>
         <tbody>
         <?php foreach (array_slice($groups, 0, 100) as $item): ?>
@@ -365,8 +417,8 @@ SPF and DKIM counts use aligned results, not raw authentication results. All tim
     <div class="row g-4 mt-1">
     <section class="col-xl-5">
     <h2 class="h5 mb-3">Top 50 sending IPs</h2>
-    <div class="table-responsive card border-0 shadow-sm px-3"><table class="table table-hover align-middle">
-        <thead><tr><th>Source IP</th><th>Messages</th><th>DMARC fail</th></tr></thead>
+    <div class="table-responsive card border-0 shadow-sm px-3"><table id="top-senders" class="table table-hover align-middle">
+        <thead><tr><th>Source IP</th><th>Messages</th><th>DMARC fail</th><th>Aligned SPF fail</th><th>Aligned DKIM fail</th></tr></thead>
         <tbody>
         <?php foreach ($senders as $sender): ?>
             <tr><td><?= escape($sender['source_ip']) ?><span class="d-block small text-body-secondary"><?php
@@ -379,7 +431,7 @@ SPF and DKIM counts use aligned results, not raw authentication results. All tim
                 } else {
                     echo 'DNS lookup pending';
                 }
-            ?></span></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td></tr>
+            ?></span></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td><td><?= escape(number($sender['spf_failed'])) ?></td><td><?= escape(number($sender['dkim_failed'])) ?></td></tr>
         <?php endforeach; ?>
         </tbody>
     </table></div>

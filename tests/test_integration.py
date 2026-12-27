@@ -442,6 +442,10 @@ class DatabaseTests(unittest.TestCase):
         self.assert_counts(
             groups, "2", "1,229", "1,212", "17", "1,205", "24", "12", "1,217"
         )
+        senders = self.table(overview, "top-senders")
+        self.assertIn("Aligned SPF fail", senders)
+        self.assertIn("Aligned DKIM fail", senders)
+        self.assert_counts(senders, "1,229", "17", "24", "1,217")
         table = self.table(self.php({
             "group": identifier, "start": "2026-12-01", "end": "2026-12-31",
         }), "group-reports")
@@ -474,7 +478,8 @@ class DatabaseTests(unittest.TestCase):
 
         def page_links(parameters, table_id):
             response = self.php(parameters)
-            return self.links(self.table(response, table_id)), response
+            body = self.table(response, table_id).split("<tbody>", 1)[1]
+            return self.links(body), response
 
         first, response = page_links(
             dict(filters, page="1"), "report-groups"
@@ -513,12 +518,61 @@ class DatabaseTests(unittest.TestCase):
             self.links(previous.stdout),
         )
 
+    def test_group_sorting_is_numeric_stable_and_preserved_across_pages(self):
+        reports = [
+            parse_report(report_xml(str(index), index + 1).replace(
+                b"Example.ORG", f"g{index:03d}.example".encode()
+            ))
+            for index in range(101)
+        ]
+        self.store.ingest(self.key, 1, reports, False)
+        filters = {"start": "2026-12-01", "end": "2026-12-31"}
+        default = self.table(self.php(filters), "report-groups")
+        self.assertIn('aria-sort="ascending"', default)
+        self.assertLess(default.index(">g000.example</td>"),
+                        default.index(">g001.example</td>"))
+        parameters = dict(filters, sort="messages", direction="desc", page="1")
+        response = self.php(parameters)
+        first = self.table(response, "report-groups")
+        second = self.table(self.php(dict(parameters, page="2")), "report-groups")
+        self.assertLess(first.index(">g100.example</td>"),
+                        first.index(">g099.example</td>"))
+        self.assertIn(">g000.example</td>", second)
+        self.assertIn(
+            {key: [str(value)] for key, value in dict(parameters, page="2").items()},
+            self.links(response.stdout),
+        )
+        header_links = self.links(first.split("<tbody>", 1)[0])
+        self.assertIn(
+            {key: [value] for key, value in dict(
+                filters, domain="", sort="messages", direction="asc"
+            ).items()},
+            header_links,
+        )
+        for key in (
+            "domain", "partner", "reports", "messages", "dmarc_pass",
+            "dmarc_fail", "spf_pass", "spf_fail", "dkim_pass", "dkim_fail",
+            "period_start", "period_end",
+        ):
+            with self.subTest(sort=key):
+                result = self.php(dict(filters, sort=key, direction="desc"))
+                table = self.table(result, "report-groups")
+                body = table.split("<tbody>", 1)[1]
+                expected = (
+                    "g100.example" if key in (
+                        "domain", "messages", "dmarc_pass", "spf_pass", "dkim_fail"
+                    ) else "g000.example"
+                )
+                self.assertIn(f">{expected}</td>", body.split("</tr>", 1)[0])
+
     def test_dashboard_rejects_bad_input_and_missing_authentication(self):
         for parameters in (
             {"domain": "' OR 1=1 --"}, {"start": "2026-02-31"},
             {"end": "2024-01-01"}, {"page": "0"},
             {"domain": ["example.org"]}, {"id": "-1"},
             {"group": "-1"}, {"group": ["1"]}, {"group": "1 OR 1=1"},
+            {"sort": "r.domain DESC"}, {"sort": ["domain"]},
+            {"direction": "desc, r.id"}, {"direction": ["asc"]},
         ):
             with self.subTest(parameters=parameters):
                 self.assertIn("STATUS=400", self.php(parameters).stderr)

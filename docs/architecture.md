@@ -84,8 +84,10 @@ paginated domain/partner report groups, sender IPs, reporting partners and
 escaped XML. Each group combines the policy domain, organization and contact
 email across the selected interval, showing distinct report counts, weighted
 message totals, separate DMARC and aligned SPF/DKIM pass/fail counts, and the
-earliest/latest reporting boundaries. The same classification and weighting
-are used in summary cards, grouped rows and individual-report lists.
+earliest/latest reporting boundaries. Column headings sort all groups before
+pagination, initially by domain. The top sender list also shows weighted
+DMARC, aligned SPF and aligned DKIM failure counts. The same classification
+and weighting are used in summary cards, grouped rows and individual-report lists.
 Drill-down links retain the date/domain filters and lead to paginated
 individual reports and sender records.
 
