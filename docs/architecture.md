@@ -92,7 +92,8 @@ Drill-down links retain the date/domain filters and lead to paginated
 individual reports and sender records.
 
 Sender reverse names are cached separately in `sender_dns`, keyed by source
-IP with lookup status/time and up to 16 normalized names. New report imports
+IP with lookup status/time and up to 16 normalized names. They appear alongside
+source IPs in the top sender list and individual report records. New report imports
 enrich previously unseen or pending IPs using Debian's `getent hosts`
 (`libc-bin`). Each lookup is limited to two seconds, with a total 30-second
 DNS budget per importer invocation; deferred IPs remain pending. DNS failure

@@ -72,6 +72,22 @@ function number(mixed $value): string
     return preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', $value) ?? $value;
 }
 
+function senderName(array $sender): string
+{
+    $names = json_decode($sender['hostnames'] ?? '[]', true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($names) || !array_is_list($names)
+        || count(array_filter($names, 'is_string')) !== count($names)
+        || ($sender['status'] === 'resolved' && !$names)) {
+        throw new RuntimeException('Invalid cached sender names');
+    }
+    return match ($sender['status']) {
+        'resolved' => implode(', ', $names),
+        'not_found' => 'No reverse DNS name',
+        'timeout', 'error' => 'DNS lookup unavailable',
+        default => 'DNS lookup pending',
+    };
+}
+
 date_default_timezone_set('UTC');
 $detailId = parameter('id') !== '' ? positiveInt('id', 1, 2147483647) : null;
 $groupId = parameter('group') !== '' ? positiveInt('group', 1, 2147483647) : null;
@@ -125,9 +141,14 @@ try {
         }
         $rows = query(
             $db,
-            'SELECT * FROM records WHERE report_id=? ORDER BY id LIMIT 101 OFFSET ' . $offset,
+            'SELECT c.*, d.hostnames, d.status FROM records c
+             LEFT JOIN sender_dns d ON d.source_ip=c.source_ip
+             WHERE c.report_id=? ORDER BY c.id LIMIT 101 OFFSET ' . $offset,
             [$detailId]
         )->fetchAll();
+        foreach ($rows as $index => $row) {
+            $rows[$index]['sender_name'] = senderName($row);
+        }
     } else {
         // Include overlapping reports whole; aggregate data cannot be prorated.
         $where = 'r.begin_epoch < ? AND r.end_epoch >= ?';
@@ -197,13 +218,7 @@ try {
                 $bindings
             )->fetchAll();
             foreach ($senders as $index => $sender) {
-                $names = json_decode($sender['hostnames'] ?? '[]', true, 512, JSON_THROW_ON_ERROR);
-                if (!is_array($names) || !array_is_list($names)
-                    || count(array_filter($names, 'is_string')) !== count($names)
-                    || ($sender['status'] === 'resolved' && !$names)) {
-                    throw new RuntimeException('Invalid cached sender names');
-                }
-                $senders[$index]['names'] = implode(', ', $names);
+                $senders[$index]['sender_name'] = senderName($sender);
             }
             $partners = query(
                 $db,
@@ -306,7 +321,7 @@ SPF and DKIM counts use aligned results, not raw authentication results. All tim
         <thead><tr><th>Source IP</th><th>Header From</th><th>Messages</th><th>Disposition</th><th>Aligned DKIM</th><th>Aligned SPF</th></tr></thead>
         <tbody>
         <?php foreach (array_slice($rows, 0, 100) as $row): ?>
-            <tr><td><?= escape($row['source_ip']) ?></td><td><?= escape($row['header_from']) ?></td>
+            <tr><td><?= escape($row['source_ip']) ?><span class="d-block small text-body-secondary"><?= escape($row['sender_name']) ?></span></td><td><?= escape($row['header_from']) ?></td>
                 <td><?= escape(number($row['message_count'])) ?></td><td><?= escape($row['disposition']) ?></td>
                 <td><span class="badge <?= $row['dkim'] === 'pass' ? 'text-bg-success' : 'text-bg-danger' ?>"><?= escape($row['dkim']) ?></span></td>
                 <td><span class="badge <?= $row['spf'] === 'pass' ? 'text-bg-success' : 'text-bg-danger' ?>"><?= escape($row['spf']) ?></span></td></tr>
@@ -418,20 +433,10 @@ SPF and DKIM counts use aligned results, not raw authentication results. All tim
     <section class="col-xl-5">
     <h2 class="h5 mb-3">Top 50 sending IPs</h2>
     <div class="table-responsive card border-0 shadow-sm px-3"><table id="top-senders" class="table table-hover align-middle">
-        <thead><tr><th>Source IP</th><th>Messages</th><th>DMARC fail</th><th>Aligned SPF fail</th><th>Aligned DKIM fail</th></tr></thead>
+        <thead><tr><th>Source IP</th><th>Messages</th><th>DMARC<br>fail</th><th>Aligned SPF<br>fail</th><th>Aligned DKIM<br>fail</th></tr></thead>
         <tbody>
         <?php foreach ($senders as $sender): ?>
-            <tr><td><?= escape($sender['source_ip']) ?><span class="d-block small text-body-secondary"><?php
-                if ($sender['status'] === 'resolved') {
-                    echo escape($sender['names']);
-                } elseif ($sender['status'] === 'not_found') {
-                    echo 'No reverse DNS name';
-                } elseif (in_array($sender['status'], ['timeout', 'error'], true)) {
-                    echo 'DNS lookup unavailable';
-                } else {
-                    echo 'DNS lookup pending';
-                }
-            ?></span></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td><td><?= escape(number($sender['spf_failed'])) ?></td><td><?= escape(number($sender['dkim_failed'])) ?></td></tr>
+            <tr><td><?= escape($sender['source_ip']) ?><span class="d-block small text-body-secondary"><?= escape($sender['sender_name']) ?></span></td><td><?= escape(number($sender['total'])) ?></td><td><?= escape(number($sender['failed'])) ?></td><td><?= escape(number($sender['spf_failed'])) ?></td><td><?= escape(number($sender['dkim_failed'])) ?></td></tr>
         <?php endforeach; ?>
         </tbody>
     </table></div>

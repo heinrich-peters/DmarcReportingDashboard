@@ -231,15 +231,43 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn("No reverse DNS name", response.stdout)
         self.assertIn("DNS lookup unavailable", response.stdout)
         with self.admin.cursor() as cursor:
+            cursor.execute("SELECT report_identifier, id FROM reports")
+            identifiers = dict(cursor.fetchall())
+        for identifier, expected in (
+            ("0", "mail.example, mx.example"),
+            ("2", "No reverse DNS name"),
+            ("4", "DNS lookup unavailable"),
+        ):
+            with self.subTest(identifier=identifier):
+                detail = self.php({"id": str(identifiers[identifier])})
+                self.assertIn("STATUS=200", detail.stderr)
+                self.assertIn(
+                    f'text-body-secondary">{expected}</span>', detail.stdout
+                )
+        with self.admin.cursor() as cursor:
+            cursor.execute("DELETE FROM sender_dns WHERE source_ip='2001:db8::3'")
             cursor.execute(
                 "UPDATE sender_dns SET hostnames=%s "
                 "WHERE source_ip='2001:db8::1'",
                 (json.dumps(["<script>untrusted</script>"]),),
             )
+        pending = self.php({"id": str(identifiers["4"])})
+        self.assertIn("DNS lookup pending", pending.stdout)
         response = self.php(parameters)
         self.assertNotIn("<script>", response.stdout)
         self.assertIn(
             "&lt;script&gt;untrusted&lt;/script&gt;", response.stdout
+        )
+        detail = self.php({"id": str(identifiers["0"])})
+        self.assertNotIn("<script>", detail.stdout)
+        self.assertIn("&lt;script&gt;untrusted&lt;/script&gt;", detail.stdout)
+        with self.admin.cursor() as cursor:
+            cursor.execute(
+                "UPDATE sender_dns SET hostnames='[]' "
+                "WHERE source_ip='2001:db8::1'"
+            )
+        self.assertIn(
+            "STATUS=503", self.php({"id": str(identifiers["0"])}).stderr
         )
 
     def test_dns_backfill_is_resumable_and_can_refresh_cached_results(self):
@@ -443,8 +471,8 @@ class DatabaseTests(unittest.TestCase):
             groups, "2", "1,229", "1,212", "17", "1,205", "24", "12", "1,217"
         )
         senders = self.table(overview, "top-senders")
-        self.assertIn("Aligned SPF fail", senders)
-        self.assertIn("Aligned DKIM fail", senders)
+        self.assertIn("Aligned SPF<br>fail", senders)
+        self.assertIn("Aligned DKIM<br>fail", senders)
         self.assert_counts(senders, "1,229", "17", "24", "1,217")
         table = self.table(self.php({
             "group": identifier, "start": "2026-12-01", "end": "2026-12-31",
